@@ -15,7 +15,7 @@ import java.util.List;
 
 /** Télécharge la liste, la garde en cache, et ne remplace le cache que si elle est valide. */
 final class Playlist {
-    static final String USER_AGENT = "LecteurM3U/1.0";
+    static final String USER_AGENT = "NezekoIPTv/1.1";
 
     private Playlist() {}
 

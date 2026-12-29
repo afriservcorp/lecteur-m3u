@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Lecteur M3U</string>
+    <string name="app_name">NEZEKO IPTv</string>
     <string name="setup_title">Adresse de votre liste M3U</string>
     <string name="setup_help">Astuce : dans l\'application Fire TV du téléphone, vous pouvez coller l\'adresse avec le clavier.</string>
     <string name="url_hint">https://exemple.com/liste.m3u</string>

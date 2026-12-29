@@ -1,4 +1,4 @@
-# Lecteur M3U pour Fire TV
+# NEZEKO IPTv pour Fire TV
 
 Lit une adresse M3U (HLS, MPEG-TS, DASH, MP4). Fire OS uniquement : les modèles sous Vega OS n'acceptent pas les APK.
 
