@@ -6,14 +6,18 @@
 
     <application
         android:allowBackup="false"
-        android:banner="@drawable/banner"
-        android:icon="@mipmap/ic_launcher"
+        android:banner="@drawable/nezeko_tuile"
+        android:icon="@drawable/nezeko_icone"
         android:label="@string/app_name"
         android:largeHeap="true"
         android:theme="@style/AppTheme"
         android:usesCleartextTraffic="true">
+        <!-- Fire OS ignore souvent la bannière des apps hors Appstore et prend l'icône de l'activité,
+             lue dans drawable et non dans mipmap : on lui donne donc l'image 16:9. -->
         <activity
             android:name=".MainActivity"
+            android:banner="@drawable/nezeko_tuile"
+            android:icon="@drawable/nezeko_tuile"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout"
             android:exported="true"
             android:launchMode="singleTask"
