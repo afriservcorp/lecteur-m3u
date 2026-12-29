@@ -15,11 +15,10 @@ adb logcat -c; $A am start -n app.lecteurm3u/.MainActivity; shot 01-setup 5
 $A input text '10.0.2.2:8123/short'; sleep 1; k 4; tap "Charger la liste"; sleep 6
 go(){ $A am force-stop app.lecteurm3u; $A am start -n app.lecteurm3u/.MainActivity; sleep 5; }
 s(){ sleep ${2:-1}; adb exec-out screencap -p > out/$1.png; }
-tap "Films"; tap "Zoo ancien"; sleep 5; k 19 19; k 19 20 20 23; s 02-st-oui 2
-k 22 23; s 03-choix-st; k 20 23; s 04-st-anglais 2
-k 23; s 05-liste; k 20 23; s 06-taille; k 20 23; s 07-st-grands 2
-k 22 23; s 08-audio; k 20 23; s 09-audio-en; k 22 23; s 10-zoom; k 23; s 11-etire
-k 19 20 23; s 12-st-non; s 13-masquee 8
-go; tap "Séries"; tap "Serie Alpha"; tap "Alpha ep 1"; sleep 5; k 19 19; k 20 22 22 23; s 14-suivant 4
-k 87; s 15-dernier 1
+tap "Films"; tap "Zoo ancien"; sleep 4; k 22 22 22 22 22 22 22 22 22 22; sleep 22; s 02-avant-coupure
+go; s 03-accueil-reprendre; tap "Reprendre :"; s 04-reprise-directe 4; k 4; sleep 7; k 4; s 05-liste-encours 2
+k 23; s 06-question 1; k 20 23; s 07-debut 4; k 4; k 4; sleep 2
+go; tap "Séries"; tap "Serie Alpha"; tap "Alpha ep 1"; sleep 5; k 19 19; k 20 22 22 23; sleep 5; k 22 22; k 89 89 90 90 90 90 90; sleep 15; k 4; k 4; s 08-episodes 2; k 4; s 09-series 1
+go; s 10-accueil-serie; tap "Reprendre :"; s 11-episode-repris 5
+k 90 90 90; $A input keyevent 19; for n in $(seq 9); do $A input keyevent --longpress 90; done; for n in $(seq 48); do $A input keyevent 90; done; sleep 16; s 12-fin 1; k 4; k 4; s 13-fini 1
 adb logcat -d > out/log.txt; grep "E AndroidRuntime: Process: app.lecteurm3u" out/log.txt || echo NO_CRASH
