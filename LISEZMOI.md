@@ -24,3 +24,4 @@ puis saisissez l'adresse de l'APK dans Downloader.
 - `app/perso.jks` est une clé de signature personnelle, livrée dans le projet. Pour une diffusion publique, remplacez-la.
 - Ne mettez jamais votre adresse M3U dans le dépôt : elle contient souvent vos identifiants.
 - Reprise : la position est enregistrée toutes les 10 secondes. « Reprendre » sur l'accueil et catégorie « En cours » dans Films et Séries.
+- Volume : amplification de 125 à 300 % avec limiteur, mémorisée.
