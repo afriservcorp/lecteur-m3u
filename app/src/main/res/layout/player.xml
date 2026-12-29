@@ -87,11 +87,11 @@
             android:layout_marginTop="10dp"
             android:gravity="center"
             android:orientation="horizontal">
-            <ImageButton android:id="@+id/prev" style="@style/Ctl" android:contentDescription="Précédent" android:src="@drawable/ic_prev" />
-            <ImageButton android:id="@+id/rew" style="@style/Ctl" android:contentDescription="Reculer" android:src="@drawable/ic_rew" />
-            <ImageButton android:id="@+id/play" style="@style/Ctl" android:contentDescription="Lecture ou pause" android:src="@drawable/ic_pause" />
-            <ImageButton android:id="@+id/ff" style="@style/Ctl" android:contentDescription="Avancer" android:src="@drawable/ic_ff" />
-            <ImageButton android:id="@+id/next" style="@style/Ctl" android:contentDescription="Suivant" android:src="@drawable/ic_next" />
+            <ImageButton android:id="@+id/prev" style="@style/Ctl" android:nextFocusDown="@+id/subs" android:contentDescription="Précédent" android:src="@drawable/ic_prev" />
+            <ImageButton android:id="@+id/rew" style="@style/Ctl" android:nextFocusDown="@+id/subs" android:contentDescription="Reculer" android:src="@drawable/ic_rew" />
+            <ImageButton android:id="@+id/play" style="@style/Ctl" android:nextFocusDown="@+id/subs" android:contentDescription="Lecture ou pause" android:src="@drawable/ic_pause" />
+            <ImageButton android:id="@+id/ff" style="@style/Ctl" android:nextFocusDown="@+id/subs" android:contentDescription="Avancer" android:src="@drawable/ic_ff" />
+            <ImageButton android:id="@+id/next" style="@style/Ctl" android:nextFocusDown="@+id/subs" android:contentDescription="Suivant" android:src="@drawable/ic_next" />
         </LinearLayout>
         <LinearLayout
             android:layout_width="match_parent"
@@ -99,11 +99,11 @@
             android:layout_marginTop="12dp"
             android:gravity="center"
             android:orientation="horizontal">
-            <Button android:id="@+id/subs" style="@style/Btn" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
-            <Button android:id="@+id/subs_options" style="@style/Btn" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
-            <Button android:id="@+id/audio" style="@style/Btn" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
-            <Button android:id="@+id/aspect" style="@style/Btn" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
-            <Button android:id="@+id/speed" style="@style/Btn" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
+            <Button android:id="@+id/subs" style="@style/Btn" android:nextFocusUp="@+id/play" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
+            <Button android:id="@+id/subs_options" style="@style/Btn" android:nextFocusUp="@+id/play" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
+            <Button android:id="@+id/audio" style="@style/Btn" android:nextFocusUp="@+id/play" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
+            <Button android:id="@+id/aspect" style="@style/Btn" android:nextFocusUp="@+id/play" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
+            <Button android:id="@+id/speed" style="@style/Btn" android:nextFocusUp="@+id/play" android:layout_height="40dp" android:layout_marginStart="5dp" android:layout_marginEnd="5dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:textSize="14sp" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>
