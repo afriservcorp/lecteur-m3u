@@ -1,6 +1,8 @@
 package app.lecteurm3u;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.graphics.Color;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
@@ -9,20 +11,35 @@ import android.view.KeyEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.ImageButton;
+import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
+import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.TrackSelectionParameters;
+import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
+import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.ui.CaptionStyleCompat;
+import androidx.media3.ui.SubtitleView;
 
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -30,12 +47,37 @@ import java.util.Map;
 
 public class PlayerActivity extends Activity implements Player.Listener {
     private static final int MAX_RETRIES = 4;
+    private static final int HIDE_MS = 6000;
+    private static final String[] ASPECTS = {"Ajustée", "Zoom", "Étirée"};
+    private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f};
+    private static final String[] SIZES = {"Petite", "Normale", "Grande", "Très grande"};
+    private static final float[] SIZE_FACTORS = {0.75f, 1f, 1.35f, 1.7f};
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable hideInfo = () -> this.info.setVisibility(View.GONE);
     private final Runnable retry = () -> { if (this.player != null) this.player.prepare(); };
 
-    private View root, buffering;
+    private final Runnable hideControls = this::hideControls;
+    private final Runnable commitSeek = this::commitSeek;
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            updateControls();
+            handler.postDelayed(this, 500);
+        }
+    };
+
+    private View root, buffering, controls, seekRow, rew, ff;
+    private SubtitleView subtitles;
+    private TextView title, detail, position, duration;
+    private SeekBar seekBar;
+    private ImageButton playButton, prevButton, nextButton;
+    private Button subsButton, subsOptions, audioButton, aspectButton, speedButton;
+    private SharedPreferences settings;
+    private long pendingSeek = -1;     // position visée tant que l'on fait défiler
+    private long pausedAt;
+    private AlertDialog openDialog;
+    private boolean announced, dialogOpen;
+    private float speed = 1f;
     private SurfaceView surface;
     private TextView info;
     private ExoPlayer player;
@@ -56,6 +98,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
         surface = findViewById(R.id.surface);
         buffering = findViewById(R.id.buffering);
         info = findViewById(R.id.info);
+        settings = getSharedPreferences("player", MODE_PRIVATE);
+        bindControls();
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l != or - ol || b - t != ob - ot) root.post(this::fitVideo);
         });
@@ -75,14 +119,14 @@ public class PlayerActivity extends Activity implements Player.Listener {
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build(), true);
-        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
-                .setPreferredAudioLanguage("fr").build());
         player.setVideoSurfaceView(surface);
         player.addListener(this);
         play();
     }
 
     @Override protected void onStop() {
+        if (openDialog != null) openDialog.dismiss();
+        if (controls != null) hideControls();
         handler.removeCallbacksAndMessages(null);
         if (player != null) {
             savePosition();
@@ -97,6 +141,7 @@ public class PlayerActivity extends Activity implements Player.Listener {
     /** Films et épisodes reprennent là où ils ont été arrêtés. */
     private void savePosition() {
         if (live() || player.getDuration() == C.TIME_UNSET) return;
+        commitSeek();
         long at = player.getCurrentPosition(), total = player.getDuration();
         if (at < 60000 || at > total * 0.95) positions.edit().remove(current().url).apply();
         else positions.edit().putLong(current().url, at).apply();
@@ -107,8 +152,16 @@ public class PlayerActivity extends Activity implements Player.Listener {
     private void play() {
         retries = 0;
         forcedHls = false;
+        announced = false;
+        pendingSeek = -1;
+        pausedAt = 0;
+        ratio = 0;
+        subtitles.setCues(new ArrayList<>());
+        player.setTrackSelectionParameters(trackDefaults());
+        player.setPlaybackSpeed(live() ? 1f : speed);
         start();
         showInfo(null);
+        if (controls.getVisibility() == View.VISIBLE) showControls(null);
     }
 
     private void start() {
@@ -138,8 +191,15 @@ public class PlayerActivity extends Activity implements Player.Listener {
         if (error == null && !live() && player != null && player.getDuration() != C.TIME_UNSET)
             detail = (player.getPlayWhenReady() ? "" : "Pause  ·  ")
                     + time(player.getCurrentPosition()) + " / " + time(player.getDuration());
+        long resume = live() ? 0 : positions.getLong(c.url, 0);
+        if (error == null && resume > 0) detail += "\nReprise à " + time(resume) + "  ·  touche Précédent : revenir au début";
         String text = (live() ? (MainActivity.playingIndex + 1) + "   " : "") + c.name + "\n" + detail;
         info.setText(text);
+        if (error != null) hideControls();
+        if (controls.getVisibility() == View.VISIBLE) {
+            updateControls();
+            return;
+        }
         info.setVisibility(View.VISIBLE);
         handler.removeCallbacks(hideInfo);
         if (error == null) handler.postDelayed(hideInfo, 4000);
@@ -155,7 +215,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
         buffering.setVisibility(state == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
         if (state == Player.STATE_READY) {
             retries = 0;
-            showInfo(null);
+            if (!announced) showInfo(null);
+            announced = true;
         }
         if (state == Player.STATE_ENDED && !live()) {
             // Fin d'un épisode : on enchaîne. Fin d'un film : retour à la liste.
@@ -197,8 +258,12 @@ public class PlayerActivity extends Activity implements Player.Listener {
     private void fitVideo() {
         int w = root.getWidth(), h = root.getHeight();
         if (ratio <= 0 || w == 0 || h == 0) return;
+        int mode = settings.getInt("aspect", 0);
         ViewGroup.LayoutParams p = surface.getLayoutParams();
-        if (ratio > (float) w / h) {
+        if (mode == 2) {
+            p.width = w;
+            p.height = h;
+        } else if (ratio > (float) w / h == (mode == 0)) {   // le zoom remplit l'écran et rogne les bords
             p.width = w;
             p.height = Math.round(w / ratio);
         } else {
@@ -208,60 +273,446 @@ public class PlayerActivity extends Activity implements Player.Listener {
         surface.setLayoutParams(p);
     }
 
+    // ---------------------------------------------------------------- Barre de commandes
+
+    private void bindControls() {
+        subtitles = findViewById(R.id.subtitles);
+        subtitles.setStyle(new CaptionStyleCompat(Color.WHITE, Color.TRANSPARENT, Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null));
+        applySubtitleSize();
+        controls = findViewById(R.id.controls);
+        seekRow = findViewById(R.id.seek_row);
+        title = findViewById(R.id.title);
+        detail = findViewById(R.id.detail);
+        position = findViewById(R.id.position);
+        duration = findViewById(R.id.duration);
+        seekBar = findViewById(R.id.seek);
+        rew = findViewById(R.id.rew);
+        ff = findViewById(R.id.ff);
+        playButton = findViewById(R.id.play);
+        prevButton = findViewById(R.id.prev);
+        nextButton = findViewById(R.id.next);
+        subsButton = findViewById(R.id.subs);
+        subsOptions = findViewById(R.id.subs_options);
+        audioButton = findViewById(R.id.audio);
+        aspectButton = findViewById(R.id.aspect);
+        speedButton = findViewById(R.id.speed);
+
+        root.setOnClickListener(v -> {
+            if (controls.getVisibility() == View.VISIBLE) hideControls();
+            else showControls(playButton);
+        });
+        root.setFocusable(false);
+        playButton.setOnClickListener(v -> togglePause());
+        rew.setOnClickListener(v -> seekBy(-10000));
+        ff.setOnClickListener(v -> seekBy(10000));
+        prevButton.setOnClickListener(v -> previous());
+        nextButton.setOnClickListener(v -> change(1));
+        subsButton.setOnClickListener(v -> toggleSubtitles());
+        subsOptions.setOnClickListener(v -> chooseSubtitles());
+        audioButton.setOnClickListener(v -> chooseAudio());
+        aspectButton.setOnClickListener(v -> {
+            settings.edit().putInt("aspect", (settings.getInt("aspect", 0) + 1) % ASPECTS.length).apply();
+            fitVideo();
+            updateControls();
+        });
+        speedButton.setOnClickListener(v -> chooseSpeed());
+        seekBar.setOnKeyListener((v, key, e) -> {
+            boolean left = key == KeyEvent.KEYCODE_DPAD_LEFT, right = key == KeyEvent.KEYCODE_DPAD_RIGHT;
+            boolean ok = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER;
+            if (!left && !right && !ok) return false;
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                if (ok) {
+                    if (e.getRepeatCount() == 0) togglePause();
+                } else seekBy(left ? -step(e) : step(e));
+            }
+            return true;
+        });
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar b, int value, boolean fromUser) {
+                if (fromUser && player != null && seekable()) seekTo(player.getDuration() * value / 1000);
+            }
+            @Override public void onStartTrackingTouch(SeekBar b) {}
+            @Override public void onStopTrackingTouch(SeekBar b) {}
+        });
+    }
+
+    private void showControls(View focus) {
+        if (player == null) return;
+        info.setVisibility(View.GONE);
+        boolean live = live();
+        seekRow.setVisibility(live ? View.GONE : View.VISIBLE);
+        rew.setVisibility(live ? View.GONE : View.VISIBLE);
+        ff.setVisibility(live ? View.GONE : View.VISIBLE);
+        speedButton.setVisibility(live ? View.GONE : View.VISIBLE);
+        nextButton.setVisibility(current().kind == Channel.MOVIE ? View.GONE : View.VISIBLE);
+        controls.setVisibility(View.VISIBLE);
+        updateControls();
+        if (focus != null) focus.requestFocus();
+        else if (controls.findFocus() == null) playButton.requestFocus();
+        // Les sous-titres remontent au-dessus de la barre.
+        controls.post(() -> {
+            if (controls.getVisibility() == View.VISIBLE)
+                subtitles.setTranslationY(-Math.max(0, controls.getHeight() - controls.getPaddingTop()));
+        });
+        handler.removeCallbacks(tick);
+        handler.postDelayed(tick, 500);
+        keepControls();
+    }
+
+    private void hideControls() {
+        handler.removeCallbacks(tick);
+        handler.removeCallbacks(hideControls);
+        controls.setVisibility(View.GONE);
+        subtitles.setTranslationY(0);
+    }
+
+    /** Relance le délai de masquage ; la barre reste affichée en pause ou pendant un choix. */
+    private void keepControls() {
+        handler.removeCallbacks(hideControls);
+        if (controls.getVisibility() == View.VISIBLE && !dialogOpen && player != null && player.getPlayWhenReady())
+            handler.postDelayed(hideControls, HIDE_MS);
+    }
+
+    private void updateControls() {
+        if (player == null) return;
+        Channel c = current();
+        title.setText((live() ? (MainActivity.playingIndex + 1) + "   " : "") + c.name);
+        StringBuilder d = new StringBuilder(live() ? "En direct  ·  " + c.group : c.group);
+        int lines = player.getVideoSize().height;
+        if (lines > 0) d.append("  ·  ").append(lines).append("p");
+        long total = player.getDuration();
+        if (!live() && total != C.TIME_UNSET && total > 0) {
+            long at = pendingSeek >= 0 ? pendingSeek : player.getCurrentPosition();
+            position.setText(time(at));
+            duration.setText(time(total));
+            seekBar.setProgress((int) (at * 1000 / total));
+            seekBar.setSecondaryProgress((int) (player.getBufferedPosition() * 1000 / total));
+            long end = System.currentTimeMillis() + (long) ((total - at) / speed);
+            d.append("  ·  Fin à ").append(new SimpleDateFormat("HH:mm", Locale.FRANCE).format(new Date(end)));
+        }
+        detail.setText(d);
+        playButton.setImageResource(player.getPlayWhenReady() ? R.drawable.ic_pause : R.drawable.ic_play);
+        String subs = selectedLabel(C.TRACK_TYPE_TEXT), audio = selectedLabel(C.TRACK_TYPE_AUDIO);
+        subsButton.setText("Sous-titres : " + (subs == null ? "non" : "oui"));
+        audioButton.setText("Audio" + (audio == null ? "" : " : " + audio));
+        subsOptions.setText("Langue et taille");
+        aspectButton.setText("Image : " + ASPECTS[settings.getInt("aspect", 0)]);
+        speedButton.setText("Vitesse : " + speedLabel(speed));
+    }
+
+    private static String speedLabel(float s) {
+        return (s == Math.round(s) ? String.valueOf(Math.round(s)) : String.valueOf(s).replace('.', ',')) + "x";
+    }
+
+    // ---------------------------------------------------------------- Sous-titres et audio
+
+    private static final class Track {
+        Tracks.Group group;
+        int index;
+        String label, language;
+        boolean selected, captions;
+    }
+
+    private List<Track> tracks(int type) {
+        List<Track> out = new ArrayList<>();
+        for (Tracks.Group g : player.getCurrentTracks().getGroups()) {
+            if (g.getType() != type) continue;
+            for (int i = 0; i < g.length; i++) {
+                if (!g.isTrackSupported(i)) continue;
+                Format f = g.getTrackFormat(i);
+                Track t = new Track();
+                t.group = g;
+                t.index = i;
+                t.language = f.language == null || f.language.equals("und") ? null : f.language;
+                t.selected = g.isTrackSelected(i);
+                t.captions = MimeTypes.APPLICATION_CEA608.equals(f.sampleMimeType)
+                        || MimeTypes.APPLICATION_CEA708.equals(f.sampleMimeType);
+                String name = t.language == null ? "" : Locale.forLanguageTag(t.language).getDisplayLanguage(Locale.FRENCH);
+                if (!name.isEmpty()) name = name.substring(0, 1).toUpperCase(Locale.FRENCH) + name.substring(1);
+                else name = t.captions ? "Codés (CC)" : "Piste " + (out.size() + 1);
+                t.label = name;
+                out.add(t);
+            }
+        }
+        return out;
+    }
+
+    private static String fullLabel(Track t) {
+        Format f = t.group.getTrackFormat(t.index);
+        StringBuilder b = new StringBuilder(t.label);
+        if (f.label != null && !f.label.isEmpty() && !f.label.equalsIgnoreCase(t.label)) b.append("  ·  ").append(f.label);
+        if (f.channelCount == 6) b.append("  ·  5.1");
+        else if (f.channelCount == 8) b.append("  ·  7.1");
+        if ((f.selectionFlags & C.SELECTION_FLAG_FORCED) != 0) b.append("  ·  forcés");
+        return b.toString();
+    }
+
+    private String selectedLabel(int type) {
+        for (Track t : tracks(type)) if (t.selected) return t.label;
+        return null;
+    }
+
+    private boolean subtitlesOn() { return settings.getBoolean("subs", false); }
+
+    private TrackSelectionParameters trackDefaults() {
+        return player.getTrackSelectionParameters().buildUpon()
+                .clearOverrides()
+                .setPreferredAudioLanguage(settings.getString("audioLang", "fr"))
+                .setPreferredTextLanguage(settings.getString("subsLang", "fr"))
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesOn())
+                .build();
+    }
+
+    private void select(Track t, int type) {
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setTrackTypeDisabled(type, false)
+                .setOverrideForType(new TrackSelectionOverride(t.group.getMediaTrackGroup(), t.index))
+                .build());
+    }
+
+    @Override public void onTracksChanged(Tracks tracks) {
+        // Sous-titres demandés mais pas dans la langue préférée : on prend la première piste disponible.
+        if (player != null && subtitlesOn() && selectedLabel(C.TRACK_TYPE_TEXT) == null) {
+            Track best = null;
+            for (Track t : tracks(C.TRACK_TYPE_TEXT)) if (best == null || best.captions && !t.captions) best = t;
+            if (best != null) select(best, C.TRACK_TYPE_TEXT);
+        }
+        if (controls.getVisibility() == View.VISIBLE) updateControls();
+    }
+
+    @Override public void onCues(CueGroup group) { subtitles.setCues(group.cues); }
+
+    private void setSubtitles(boolean on) {
+        settings.edit().putBoolean("subs", on).apply();
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !on).build());
+        if (!on) subtitles.setCues(new ArrayList<>());
+    }
+
+    private void toggleSubtitles() {
+        if (tracks(C.TRACK_TYPE_TEXT).isEmpty()) {
+            toast("Cette vidéo ne contient pas de sous-titres");
+            return;
+        }
+        setSubtitles(!subtitlesOn());
+        updateControls();
+    }
+
+    private void chooseSubtitles() {
+        final List<Track> tracks = tracks(C.TRACK_TYPE_TEXT);
+        List<String> labels = new ArrayList<>();
+        int checked = -1;
+        for (Track t : tracks) {
+            if (t.selected) checked = labels.size();
+            labels.add(fullLabel(t));
+        }
+        labels.add("Taille du texte : " + SIZES[settings.getInt("subsSize", 1)]);
+        choose(tracks.isEmpty() ? "Aucun sous-titre dans cette vidéo" : "Sous-titres", labels, checked, i -> {
+            if (i == tracks.size()) {
+                chooseSubtitleSize();
+                return;
+            }
+            Track t = tracks.get(i);
+            settings.edit().putBoolean("subs", true).apply();
+            if (t.language != null) settings.edit().putString("subsLang", t.language).apply();
+            select(t, C.TRACK_TYPE_TEXT);
+        });
+    }
+
+    private void chooseSubtitleSize() {
+        choose("Taille des sous-titres", Arrays.asList(SIZES), settings.getInt("subsSize", 1), i -> {
+            settings.edit().putInt("subsSize", i).apply();
+            applySubtitleSize();
+        });
+    }
+
+    private void applySubtitleSize() {
+        subtitles.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * SIZE_FACTORS[settings.getInt("subsSize", 1)]);
+    }
+
+    private void chooseAudio() {
+        final List<Track> tracks = tracks(C.TRACK_TYPE_AUDIO);
+        if (tracks.isEmpty()) {
+            toast("Aucune piste audio lisible");
+            return;
+        }
+        List<String> labels = new ArrayList<>();
+        int checked = -1;
+        for (Track t : tracks) {
+            if (t.selected) checked = labels.size();
+            labels.add(fullLabel(t));
+        }
+        choose("Piste audio", labels, checked, i -> {
+            Track t = tracks.get(i);
+            if (t.language != null) settings.edit().putString("audioLang", t.language).apply();
+            select(t, C.TRACK_TYPE_AUDIO);
+        });
+    }
+
+    private void chooseSpeed() {
+        List<String> labels = new ArrayList<>();
+        int checked = 2;
+        for (int i = 0; i < SPEEDS.length; i++) {
+            labels.add(SPEEDS[i] == 1f ? "Normale" : speedLabel(SPEEDS[i]));
+            if (SPEEDS[i] == speed) checked = i;
+        }
+        choose("Vitesse de lecture", labels, checked, i -> {
+            speed = SPEEDS[i];
+            player.setPlaybackSpeed(speed);
+        });
+    }
+
+    private interface Choice { void pick(int index); }
+
+    private void choose(String heading, List<String> labels, int checked, Choice choice) {
+        dialogOpen = true;
+        keepControls();
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(heading)
+                .setSingleChoiceItems(labels.toArray(new String[0]), checked, (d, i) -> {
+                    d.dismiss();
+                    if (player != null) choice.pick(i);
+                    updateControls();
+                })
+                .create();
+        openDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (openDialog != d) return;      // un second choix (la taille) a pris le relais
+            openDialog = null;
+            dialogOpen = false;
+            keepControls();
+        });
+        dialog.show();
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+
+    // ---------------------------------------------------------------- Télécommande
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        keepControls();
+        int key = event.getKeyCode();
+        boolean ok = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER;
+        if (ok && event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() > 0) return true;
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override public void onBackPressed() {
+        if (controls != null && controls.getVisibility() == View.VISIBLE) hideControls();
+        else super.onBackPressed();
+    }
+
     @Override public boolean onKeyDown(int key, KeyEvent event) {
         if (player == null) return super.onKeyDown(key, event);
+        boolean first = event.getRepeatCount() == 0;
+        switch (key) {
+            case KeyEvent.KEYCODE_CHANNEL_UP:
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                if (first) change(1);
+                return true;
+            case KeyEvent.KEYCODE_CHANNEL_DOWN:
+                if (first) change(-1);
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                if (first) previous();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                if (first) togglePause();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                setPlaying(true);
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                setPlaying(false);
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_STOP:
+                finish();
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_REWIND:
+                seekBy(-step(event));
+                return true;
+            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
+                seekBy(step(event));
+                return true;
+            case KeyEvent.KEYCODE_CAPTIONS:
+                if (first) toggleSubtitles();
+                return true;
+            case KeyEvent.KEYCODE_MENU:
+                if (first) showControls(subsButton);
+                return true;
+            default:
+        }
+        // Barre affichée : les flèches servent à s'y déplacer.
+        if (controls.getVisibility() == View.VISIBLE) return super.onKeyDown(key, event);
         switch (key) {
             case KeyEvent.KEYCODE_DPAD_UP:
-            case KeyEvent.KEYCODE_CHANNEL_UP:
-                if (event.getRepeatCount() == 0) change(1);
-                return true;
             case KeyEvent.KEYCODE_DPAD_DOWN:
-            case KeyEvent.KEYCODE_CHANNEL_DOWN:
-                if (event.getRepeatCount() == 0) change(-1);
+                if (!first) return true;
+                if (live()) zap(key == KeyEvent.KEYCODE_DPAD_UP ? 1 : -1);
+                else if (player.getPlayerError() != null) change(key == KeyEvent.KEYCODE_DPAD_UP ? 1 : -1);
+                else showControls(playButton);
                 return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
-                if (event.getRepeatCount() > 0) return true;
-                if (player.getPlayerError() != null) {
-                    savePosition();
-                    play();
-                } else if (!live()) togglePause();
-                else if (!player.isPlaying() && player.getPlaybackState() == Player.STATE_READY) player.play();
-                else showInfo(null);
-                return true;
-            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                togglePause();
-                return true;
-            case KeyEvent.KEYCODE_MEDIA_PLAY:
-                player.play();
-                return true;
-            case KeyEvent.KEYCODE_MEDIA_PAUSE:
-                player.pause();
+                if (player.getPlayerError() != null) togglePause();
+                else {
+                    if (!live()) togglePause();
+                    showControls(playButton);
+                }
                 return true;
             case KeyEvent.KEYCODE_DPAD_LEFT:
-            case KeyEvent.KEYCODE_MEDIA_REWIND:
-                seek(-step(event));
-                return true;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
-            case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                seek(step(event));
+                if (live()) showControls(playButton);
+                else {
+                    showControls(seekBar);
+                    seekBy(key == KeyEvent.KEYCODE_DPAD_LEFT ? -step(event) : step(event));
+                }
                 return true;
             default:
                 return super.onKeyDown(key, event);
         }
     }
 
-    /** Haut/Bas : chaîne ou épisode suivant ; sans effet pendant un film, pour ne pas le quitter par erreur. */
+    /** Chaîne ou épisode voisin ; sans effet pendant un film. */
     private void change(int step) {
         int next = MainActivity.playingIndex + step;
         if (live()) zap(step);
         else if (current().kind == Channel.SERIES && next >= 0 && next < list.size()) zap(step);
-        else showInfo(null);
+        else if (current().kind == Channel.SERIES) toast(step > 0 ? "C'est le dernier épisode" : "C'est le premier épisode");
+    }
+
+    /** Comme sur un lecteur classique : retour au début, ou élément précédent si l'on y est déjà. */
+    private void previous() {
+        if (live()) zap(-1);
+        else if (current().kind == Channel.SERIES && MainActivity.playingIndex > 0 && player.getCurrentPosition() < 10000) zap(-1);
+        else {
+            pendingSeek = -1;
+            handler.removeCallbacks(commitSeek);
+            player.seekTo(0);
+            updateControls();
+        }
     }
 
     private void togglePause() {
-        player.setPlayWhenReady(!player.getPlayWhenReady());
-        showInfo(null);
+        if (player.getPlayerError() != null) {
+            savePosition();
+            play();
+        } else setPlaying(!player.getPlayWhenReady());
+    }
+
+    private void setPlaying(boolean playing) {
+        if (playing == player.getPlayWhenReady()) return;
+        if (!playing) {
+            pausedAt = System.currentTimeMillis();
+            player.pause();
+            showControls(null);
+        } else if (live() && System.currentTimeMillis() - pausedAt > 10000) {
+            start();                          // après une longue pause, on revient au direct
+        } else player.play();
+        root.setKeepScreenOn(playing);
+        updateControls();
+        keepControls();
     }
 
     /** Touche maintenue : on avance de plus en plus vite. */
@@ -270,11 +721,27 @@ public class PlayerActivity extends Activity implements Player.Listener {
         return n > 30 ? 60000 : n > 8 ? 30000 : 10000;
     }
 
-    /** Avance/recul uniquement pour les vidéos, pas pour le direct. */
-    private void seek(long delta) {
-        long duration = player.getDuration();
-        if (player.isCurrentMediaItemLive() || !player.isCurrentMediaItemSeekable() || duration == C.TIME_UNSET) return;
-        player.seekTo(Math.max(0, Math.min(duration, player.getCurrentPosition() + delta)));
-        showInfo(null);
+    private boolean seekable() {
+        return !live() && player.isCurrentMediaItemSeekable() && player.getDuration() != C.TIME_UNSET;
+    }
+
+    private void seekBy(long delta) {
+        if (!seekable()) return;
+        if (controls.getVisibility() != View.VISIBLE) showControls(seekBar);
+        seekTo((pendingSeek >= 0 ? pendingSeek : player.getCurrentPosition()) + delta);
+    }
+
+    /** Le curseur suit tout de suite ; la vidéo ne saute qu'une fois la touche relâchée. */
+    private void seekTo(long target) {
+        pendingSeek = Math.max(0, Math.min(player.getDuration() - 2000, target));
+        handler.removeCallbacks(commitSeek);
+        handler.postDelayed(commitSeek, 400);
+        updateControls();
+    }
+
+    private void commitSeek() {
+        handler.removeCallbacks(commitSeek);
+        if (player != null && pendingSeek >= 0) player.seekTo(pendingSeek);
+        pendingSeek = -1;
     }
 }

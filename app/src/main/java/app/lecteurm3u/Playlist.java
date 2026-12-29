@@ -20,7 +20,7 @@ import java.util.Map;
 
 /** Télécharge la liste, la garde en cache, et ne remplace le cache que si elle est valide. */
 final class Playlist {
-    static final String USER_AGENT = "NezekoIPTv/1.5";
+    static final String USER_AGENT = "NezekoIPTv/1.6";
 
     private Playlist() {}
 
