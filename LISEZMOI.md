@@ -17,6 +17,7 @@ puis saisissez l'adresse de l'APK dans Downloader.
 ## Télécommande
 - Onglets Direct, Films et Séries. Une série ouvre la liste de ses épisodes.
 - Liste : OK pour regarder, OK maintenu pour ajouter ou retirer des favoris, Retour vers les catégories.
+- Bouton « Tri » : date d'ajout, date de sortie, note ou titre, mémorisé par onglet.
 - Lecture : Haut/Bas pour changer de chaîne, OK pour les infos ou réessayer, Gauche/Droite pour avancer ou reculer (films et épisodes, reprise automatique).
 
 ## À savoir

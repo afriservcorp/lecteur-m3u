@@ -31,8 +31,7 @@ final class Catalog {
                 add(c);
                 continue;
             }
-            Matcher m = EPISODE.matcher(c.name);
-            String title = m.matches() && !m.group(1).trim().isEmpty() ? m.group(1).trim() : c.name;
+            String title = showTitle(c.name);
             String key = "serie:" + c.group + "/" + title.toLowerCase(Locale.ROOT);
             Channel show = shows.get(key);
             if (show == null) {
@@ -42,7 +41,15 @@ final class Catalog {
                 add(show);
             }
             show.episodes.add(c);
+            show.fill(0, c.released, c.rating);
+            show.added = Math.max(show.added, c.added);
         }
+    }
+
+    /** « Ma série S01 E02 » -> « Ma série ». */
+    static String showTitle(String name) {
+        Matcher m = EPISODE.matcher(name);
+        return m.matches() && !m.group(1).trim().isEmpty() ? m.group(1).trim() : name;
     }
 
     static boolean isEpisode(String name) { return EPISODE.matcher(name).matches(); }

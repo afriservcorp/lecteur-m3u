@@ -82,7 +82,13 @@ final class Xtream {
                             ? host + "/movie/" + encode(user) + "/" + encode(pass) + "/" + id + "."
                                     + extension(o.get("container_extension"))
                             : api() + SHOW_ACTION + id;
-                    w.write("#EXTINF:-1 group-title=\"" + clean(group) + "\"," + clean(o.get("name")) + "\n" + url + "\n");
+                    String rating = o.get("rating");
+                    if (Meta.rating(rating) == 0 && Meta.rating(o.get("rating_5based")) > 0)
+                        rating = String.valueOf(Meta.rating(o.get("rating_5based")) * 2);
+                    w.write("#EXTINF:-1 x-added=\"" + clean(o.get(movies ? "added" : "last_modified"))
+                            + "\" x-released=\"" + clean(first(o, "releaseDate", "release_date", "releasedate", "year"))
+                            + "\" x-rating=\"" + clean(rating)
+                            + "\" group-title=\"" + clean(group) + "\"," + clean(o.get("name")) + "\n" + url + "\n");
                 });
             }
         } finally {
@@ -170,6 +176,14 @@ final class Xtream {
         JsonToken t = r.peek();
         if (t == JsonToken.STRING || t == JsonToken.NUMBER) return r.nextString();
         r.skipValue();
+        return null;
+    }
+
+    private static String first(Map<String, String> o, String... keys) {
+        for (String k : keys) {
+            String v = o.get(k);
+            if (v != null && Meta.date(v) > 0) return v;
+        }
         return null;
     }
 

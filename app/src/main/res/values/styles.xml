@@ -3,6 +3,8 @@
     <color name="panel">#18202A</color>
     <color name="accent">#FFF200</color>
     <color name="text">#EEF2F6</color>
+    <color name="good">#00FFE5</color>
+    <color name="low">#FF7A6E</color>
     <color name="muted">#9AA8B7</color>
     <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/bg</item>

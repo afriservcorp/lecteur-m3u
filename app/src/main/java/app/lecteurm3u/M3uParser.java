@@ -19,7 +19,7 @@ final class M3uParser {
     static List<Channel> parse(Reader source, String baseUrl) throws IOException {
         List<Channel> out = new ArrayList<>();
         Map<String, String> groupPool = new HashMap<>();
-        String name = null, group = null, ua = null, ref = null;
+        String name = null, group = null, ua = null, ref = null, added = null, released = null, rating = null;
         BufferedReader in = new BufferedReader(source, 32 * 1024);
         String line;
         while ((line = in.readLine()) != null) {
@@ -34,11 +34,16 @@ final class M3uParser {
                 return out;
             }
             if (starts(line, "#EXTINF")) {
+                String low = line.toLowerCase(Locale.ROOT);
                 name = title(line);
-                if (name.isEmpty()) name = attr(line, "tvg-name");
-                String g = attr(line, "group-title");
+                if (name.isEmpty()) name = attr(line, low, "tvg-name");
+                String g = attr(line, low, "group-title");
                 if (g != null) group = g;
-                ua = attr(line, "user-agent");
+                ua = attr(line, low, "user-agent");
+                added = attr(line, low, "x-added");
+                released = attr(line, low, "x-released");
+                rating = attr(line, low, "x-rating");
+                if (rating == null) rating = attr(line, low, " rating");
             } else if (starts(line, "#EXTGRP:")) {
                 if (group == null) group = line.substring(8).trim();
             } else if (starts(line, "#EXTVLCOPT:")) {
@@ -61,9 +66,14 @@ final class M3uParser {
                     String shared = groupPool.get(g);
                     if (shared == null) groupPool.put(g, shared = g);
                     String n = name == null || name.isEmpty() ? "Chaîne " + (out.size() + 1) : name;
-                    out.add(new Channel(n, shared, url, ua, ref, kind(url, n)));
+                    Channel c = new Channel(n, shared, url, ua, ref, kind(url, n));
+                    if (c.kind != Channel.LIVE) {
+                        c.fill(Meta.seconds(added), Meta.date(released), Meta.rating(rating));
+                        if (c.released == 0) c.released = Meta.titleYear(Catalog.showTitle(n)) * 10000;
+                    }
+                    out.add(c);
                 }
-                name = group = ua = ref = null;
+                name = group = ua = ref = added = released = rating = null;
             }
         }
         return out;
@@ -104,8 +114,8 @@ final class M3uParser {
         return last < 0 ? "" : line.substring(last + 1).trim();
     }
 
-    private static String attr(String line, String key) {
-        int i = line.toLowerCase(Locale.ROOT).indexOf(key + "=\"");
+    private static String attr(String line, String low, String key) {
+        int i = low.indexOf(key + "=\"");
         if (i < 0) return null;
         int start = i + key.length() + 2;
         int end = line.indexOf('"', start);

@@ -1,11 +1,15 @@
 package app.lecteurm3u;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.SpannableString;
+import android.text.SpannableStringBuilder;
+import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.text.TextWatcher;
 import android.view.View;
@@ -23,8 +27,10 @@ import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -37,6 +43,14 @@ public class MainActivity extends Activity {
     private static final long MAX_AGE_MS = 12 * 3600 * 1000L;
     private static final String ALL = "\u0001all", FAVORITES = "\u0001fav";
     private static final String[] ALL_LABELS = {"Toutes les chaînes", "Tous les films", "Toutes les séries"};
+    /** Tris proposés par onglet, avec leur libellé complet puis celui du bouton. */
+    private static final int[][] SORTS = {
+            {Sorter.LIST, Sorter.TITLE},
+            {Sorter.LIST, Sorter.ADDED, Sorter.RELEASED, Sorter.RATING, Sorter.TITLE},
+            {Sorter.LIST, Sorter.ADDED, Sorter.RELEASED, Sorter.RATING, Sorter.TITLE}};
+    private static final String[] SORT_LABELS = {"Ordre du fournisseur", "Ajoutés récemment",
+            "Date de sortie (récents d'abord)", "Mieux notés", "Titre (A à Z)"};
+    private static final String[] SORT_SHORT = {"Liste", "Ajout", "Sortie", "Note", "A-Z"};
     private static final String[] TAB_LABELS = {"Direct", "Films", "Séries"};
     private static final String[] NOUNS = {" chaînes", " films", " séries"};
 
@@ -44,6 +58,8 @@ public class MainActivity extends Activity {
     private final ExecutorService episodesIo = Executors.newSingleThreadExecutor();
     private final Button[] tabs = new Button[3], cards = new Button[3];
     private int kind = Channel.LIVE;
+    private final Map<List<Channel>, List<Channel>> sorted = new IdentityHashMap<>();
+    private Button sortButton;
     private Channel openShow;          // série dont on affiche les épisodes
     private int showRequest;           // ignore la réponse d'une série qu'on a quittée
     private SharedPreferences prefs;
@@ -65,7 +81,7 @@ public class MainActivity extends Activity {
         @Override public int getCount() { return groups.size(); }
         @Override void bind(TextView t, int i) {
             String g = groups.get(i);
-            t.setText((g.equals(ALL) ? ALL_LABELS[kind] : g.equals(FAVORITES) ? "★ Favoris" : g) + "  (" + channelsOf(g).size() + ")");
+            t.setText((g.equals(ALL) ? ALL_LABELS[kind] : g.equals(FAVORITES) ? "♥ Favoris" : g) + "  (" + channelsOf(g).size() + ")");
             t.setTextColor(getColorCompat(g.equals(group) ? R.color.accent : R.color.text));
         }
     };
@@ -74,7 +90,7 @@ public class MainActivity extends Activity {
         @Override public int getCount() { return shown.size(); }
         @Override void bind(TextView t, int i) {
             Channel c = shown.get(i);
-            t.setText((c.kind == Channel.LIVE ? (i + 1) + "   " : "") + c.name + (favorites.contains(c.url) ? "   ★" : ""));
+            t.setText(title(c, i, t));
         }
     };
 
@@ -82,7 +98,8 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         setContentView(R.layout.main);
         prefs = getSharedPreferences("app", MODE_PRIVATE);
-        cache = new File(getFilesDir(), "liste2.m3u");
+        cache = new File(getFilesDir(), "liste3.m3u");
+        new File(getFilesDir(), "liste2.m3u").delete();  // cache de la version 1.3, sans notes ni dates
         new File(getFilesDir(), "liste.m3u").delete();   // cache de la version 1.1, sans films ni séries
         favorites = new HashSet<>(prefs.getStringSet("favorites", new HashSet<String>()));
 
@@ -113,6 +130,8 @@ public class MainActivity extends Activity {
         findViewById(R.id.load).setOnClickListener(v -> submitUrl());
         findViewById(R.id.refresh).setOnClickListener(v -> load(savedUrl(), false));
         findViewById(R.id.change).setOnClickListener(v -> showSetup());
+        sortButton = findViewById(R.id.sort);
+        sortButton.setOnClickListener(v -> chooseSort());
         findViewById(R.id.home_refresh).setOnClickListener(v -> load(savedUrl(), false));
         findViewById(R.id.home_change).setOnClickListener(v -> showSetup());
         labelCards();
@@ -290,7 +309,9 @@ public class MainActivity extends Activity {
     private void display(Catalog c) {
         if (isFinishing()) return;
         catalog = c;
+        sorted.clear();
         labelCards();
+        labelSort();
         rebuildGroups();
         if (openShow == null) showChannels();
         if (setup.getVisibility() == View.VISIBLE) showHome();
@@ -303,6 +324,7 @@ public class MainActivity extends Activity {
         openShow = null;
         showRequest++;
         search.setText("");
+        labelSort();
         rebuildGroups();
         showChannels();
         groupList.setSelection(0);
@@ -370,7 +392,7 @@ public class MainActivity extends Activity {
 
     private void refreshFavorites() {
         favoriteChannels = new ArrayList<>();
-        for (Channel c : catalog.all.get(kind)) if (favorites.contains(c.url)) favoriteChannels.add(c);
+        for (Channel c : sort(catalog.all.get(kind))) if (favorites.contains(c.url)) favoriteChannels.add(c);
     }
 
     private List<Channel> channelsOf(String g) {
@@ -386,10 +408,10 @@ public class MainActivity extends Activity {
         showRequest++;
         String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
         if (q.isEmpty()) {
-            shown = channelsOf(group);
+            shown = group.equals(FAVORITES) ? favoriteChannels : sort(channelsOf(group));
         } else {
             List<Channel> found = new ArrayList<>();
-            for (Channel c : catalog.all.get(kind)) if (c.name.toLowerCase(Locale.ROOT).contains(q)) found.add(c);
+            for (Channel c : sort(catalog.all.get(kind))) if (c.name.toLowerCase(Locale.ROOT).contains(q)) found.add(c);
             shown = found;
         }
         channelAdapter.notifyDataSetChanged();
@@ -397,6 +419,70 @@ public class MainActivity extends Activity {
                 + "  ·  OK : ouvrir  ·  OK maintenu : ajouter ou retirer des favoris");
         empty.setText(catalog.all.get(kind).isEmpty() ? "Cette liste ne contient pas de" + NOUNS[kind] : getString(R.string.empty));
         empty.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
+    private int sortMode() { return prefs.getInt("sort" + kind, Sorter.LIST); }
+
+    private List<Channel> sort(List<Channel> source) {
+        List<Channel> s = sorted.get(source);
+        if (s == null) sorted.put(source, s = Sorter.sort(source, sortMode()));
+        return s;
+    }
+
+    private void labelSort() { sortButton.setText("Tri : " + SORT_SHORT[sortMode()]); }
+
+    private void chooseSort() {
+        final int[] modes = SORTS[kind];
+        String[] labels = new String[modes.length];
+        int checked = 0;
+        for (int i = 0; i < modes.length; i++) {
+            labels[i] = SORT_LABELS[modes[i]];
+            if (modes[i] == sortMode()) checked = i;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Trier " + (kind == Channel.LIVE ? "les chaînes" : kind == Channel.MOVIE ? "les films" : "les séries"))
+                .setSingleChoiceItems(labels, checked, (dialog, i) -> {
+                    dialog.dismiss();
+                    applySort(modes[i]);
+                })
+                .show();
+    }
+
+    private void applySort(int mode) {
+        if (!Sorter.hasData(catalog.all.get(kind), mode)) {
+            toast("Votre fournisseur ne transmet pas cette information");
+            return;
+        }
+        prefs.edit().putInt("sort" + kind, mode).apply();
+        sorted.clear();
+        labelSort();
+        refreshFavorites();
+        showChannels();
+        channelList.setSelection(0);
+        if (!shown.isEmpty()) channelList.requestFocus();
+    }
+
+    /** Titre, puis année si elle n'y figure pas, puis note : la fin reste visible même si le titre est long. */
+    private CharSequence title(Channel c, int i, TextView row) {
+        String name = (c.kind == Channel.LIVE ? (i + 1) + "   " : "") + c.name;
+        SpannableStringBuilder end = new SpannableStringBuilder();
+        if (openShow == null) {
+            int year = c.released / 10000;
+            if (year > 0 && !c.name.contains(String.valueOf(year))) colored(end, "  " + year, R.color.muted);
+            if (c.rating > 0) colored(end, "   ★ " + String.format(Locale.FRANCE, "%.1f", c.rating),
+                    c.rating >= 7 ? R.color.good : c.rating >= 5 ? R.color.accent : R.color.low);
+            if (favorites.contains(c.url)) colored(end, "   ♥", R.color.low);
+        }
+        int width = channelList.getWidth() - row.getPaddingLeft() - row.getPaddingRight();
+        CharSequence start = width <= 0 ? name : TextUtils.ellipsize(name, row.getPaint(),
+                width - row.getPaint().measureText(end.toString()) - 4, TextUtils.TruncateAt.END);
+        return new SpannableStringBuilder(start).append(end);
+    }
+
+    private void colored(SpannableStringBuilder b, String text, int color) {
+        int from = b.length();
+        b.append(text);
+        b.setSpan(new ForegroundColorSpan(getColorCompat(color)), from, b.length(), 0);
     }
 
     private void toggleFavorite(Channel c) {

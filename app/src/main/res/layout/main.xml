@@ -113,6 +113,7 @@
                 android:textColor="@color/text"
                 android:textColorHint="@color/muted"
                 android:textSize="16sp" />
+            <Button android:id="@+id/sort" style="@style/Btn" />
             <Button android:id="@+id/refresh" style="@style/Btn" android:text="@string/refresh" />
             <Button android:id="@+id/change" style="@style/Btn" android:text="@string/change" />
         </LinearLayout>
