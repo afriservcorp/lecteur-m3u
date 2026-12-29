@@ -13,12 +13,13 @@ sleep 2; }
 mkdir -p out; adb install -r app/build/outputs/apk/release/app-release.apk
 adb logcat -c; $A am start -n app.lecteurm3u/.MainActivity; shot 01-setup 5
 $A input text '10.0.2.2:8123/short'; sleep 1; k 4; tap "Charger la liste"; sleep 6
-tap "Films"; tap "Zoo ancien"; sleep 7; k 19; shot 02-barre 1
-k 20 23; shot 03-soustitres-oui 1; k 22 23; shot 04-choix-st 1; k 20 23; shot 05-st-anglais 1
-k 22 23; shot 06-audio 1; k 20 23; k 22 23; shot 07-zoom 1; k 22 23; shot 08-vitesse 1; k 20 23; shot 09-vitesse-ok 1
-k 19 19; shot 10-curseur 1; k 22 22 22 22 22 22 22 22 22 22 22; shot 11-avance 1; sleep 8; shot 12-masquee 1
-k 23; shot 13-pause 1; k 4; shot 14-pause-masquee 1; k 4; sleep 2; k 23; shot 15-reprise 3; k 4
-sleep 5; k 4; k 4; k 4
-tap "Séries"; tap "Serie Alpha"; tap "Alpha ep 1"; sleep 5; k 23 23; shot 16-episode 1; k 22 22 23; shot 17-suivant 3; sleep 7; k 4; shot 18-liste 1; k 4 4 4
-tap "40 cha"; tap "Chaine 3"; sleep 5; k 23; shot 19-direct 1; k 20 23; shot 20-direct-sans-st 1; k 4; k 19; shot 21-zap 3
+go(){ $A am force-stop app.lecteurm3u; $A am start -n app.lecteurm3u/.MainActivity; sleep 5; }
+tap "Films"; tap "Zoo ancien"; sleep 6; k 19 19; k 20 20 23; k 126; shot 02-st-oui 2
+k 22 23; shot 03-choix-st 1; k 20 23; shot 04-st-anglais 3
+k 21 22 23; k 20 20 23; shot 05-taille 1; k 20 23; shot 06-st-grands 3
+k 21 23; shot 07-st-non 2; k 23; sleep 9; shot 08-barre-masquee 1
+k 22 22 22 22 22 22 22 22 22 22; shot 09-avance 2; k 4; k 4; sleep 2; k 23; shot 10-reprise 1; k 88; shot 11-debut 1
+go; tap "Séries"; tap "Serie Alpha"; tap "Alpha ep 1"; sleep 5; k 19 19; shot 12-episode 1; k 22 22 23; shot 13-suivant 3
+sleep 7; k 4; shot 14-liste 1
+go; tap "40 cha"; tap "Chaine 3"; sleep 5; k 23 23; shot 15-direct-pause 1; k 20 23; shot 16-direct-sans-st 1; k 126; sleep 1; k 4; sleep 1; k 19; shot 17-zap 2
 adb logcat -d > out/log.txt; grep "E AndroidRuntime: Process: app.lecteurm3u" out/log.txt || echo NO_CRASH
