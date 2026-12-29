@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'app.lecteurm3u'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'app.lecteurm3u'
+        minSdk 22        // Fire OS 5 et plus
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    signingConfigs {
+        perso {          // clé d'usage personnel : permet les mises à jour sans désinstaller
+            storeFile file('perso.jks')
+            storePassword 'lecteurm3u'
+            keyAlias 'perso'
+            keyPassword 'lecteurm3u'
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt')
+            signingConfig signingConfigs.perso
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_11
+        targetCompatibility JavaVersion.VERSION_11
+    }
+    lint { checkReleaseBuilds false }
+}
+
+dependencies {
+    def media3 = '1.5.1'
+    implementation "androidx.media3:media3-exoplayer:$media3"
+    implementation "androidx.media3:media3-exoplayer-hls:$media3"
+    implementation "androidx.media3:media3-exoplayer-dash:$media3"
+}

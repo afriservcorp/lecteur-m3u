@@ -1,0 +1,28 @@
+name: Construire APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extraire le projet si seul le ZIP est present
+        run: |
+          if [ ! -f settings.gradle ]; then
+            unzip -q lecteur-m3u*.zip -d /tmp/src
+            cp -r /tmp/src/lecteur-m3u/. .
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: bash ./gradlew --no-daemon :app:assembleRelease
+      - name: Publier l'APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk lecteur-m3u.apk
+          gh release create "v${{ github.run_number }}" lecteur-m3u.apk --title "Lecteur M3U ${{ github.run_number }}" --notes "APK pour Fire TV (Fire OS)" --target "$GITHUB_SHA" --latest
