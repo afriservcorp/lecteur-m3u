@@ -3,6 +3,7 @@ package app.lecteurm3u;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Color;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
@@ -28,10 +29,17 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
+import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.analytics.AnalyticsListener;
+import androidx.media3.exoplayer.audio.AudioCapabilities;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.SubtitleView;
@@ -50,6 +58,7 @@ public class PlayerActivity extends Activity implements Player.Listener {
     private static final int HIDE_MS = 6000;
     private static final String[] ASPECTS = {"Ajustée", "Zoom", "Étirée"};
     private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f};
+    private static final int[] BOOSTS = {100, 125, 150, 200, 300};
     private static final String[] SIZES = {"Petite", "Normale", "Grande", "Très grande"};
     private static final float[] SIZE_FACTORS = {0.75f, 1f, 1.35f, 1.7f};
 
@@ -78,6 +87,11 @@ public class PlayerActivity extends Activity implements Player.Listener {
     private AlertDialog openDialog;
     private boolean announced, dialogOpen;
     private float speed = 1f;
+    private final Booster booster = new Booster();
+    private boolean decodeDolby;       // son Dolby décodé ici plutôt que confié à la télé
+    private boolean rawAudio;          // le son part tel quel vers la télé : aucun réglage possible
+    private long restartAt = -1;
+    private Button volumeButton;
     private SurfaceView surface;
     private TextView info;
     private ExoPlayer player;
@@ -123,7 +137,20 @@ public class PlayerActivity extends Activity implements Player.Listener {
                 .setAllowCrossProtocolRedirects(true)
                 .setConnectTimeoutMs(15000)
                 .setReadTimeoutMs(15000);
-        player = new ExoPlayer.Builder(this)
+        createPlayer();
+        info.setVisibility(View.GONE);
+        buffering.setVisibility(View.GONE);
+        handler.postDelayed(autosave, 10000);
+        long at = progress.position(current());
+        if (askResume && at > 0) askResume(at);
+        else play();
+    }
+
+    private void createPlayer() {
+        booster.gain = settings.getInt("boost", 100) / 100f;
+        decodeDolby = booster.gain > 1f && canDecodeDolby();
+        rawAudio = false;
+        player = new ExoPlayer.Builder(this, renderers())
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(this, http)))
                 .build();
         player.setAudioAttributes(new AudioAttributes.Builder()
@@ -132,12 +159,61 @@ public class PlayerActivity extends Activity implements Player.Listener {
                 .build(), true);
         player.setVideoSurfaceView(surface);
         player.addListener(this);
-        info.setVisibility(View.GONE);
-        buffering.setVisibility(View.GONE);
-        handler.postDelayed(autosave, 10000);
-        long at = progress.position(current());
-        if (askResume && at > 0) askResume(at);
-        else play();
+        player.addAnalyticsListener(new AnalyticsListener() {
+            @Override public void onAudioTrackInitialized(EventTime time, AudioSink.AudioTrackConfig config) {
+                rawAudio = config.encoding != C.ENCODING_PCM_16BIT;
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    private DefaultRenderersFactory renderers() {
+        return new DefaultRenderersFactory(this) {
+            @Override protected AudioSink buildAudioSink(Context context, boolean floatOutput, boolean trackParams) {
+                DefaultAudioSink.Builder b = decodeDolby
+                        ? new DefaultAudioSink.Builder().setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                        : new DefaultAudioSink.Builder(context);
+                return b.setAudioProcessors(new AudioProcessor[] {new BoostProcessor(booster)}).build();
+            }
+        };
+    }
+
+    private static boolean canDecodeDolby() {
+        try {
+            return !MediaCodecUtil.getDecoderInfos(MimeTypes.AUDIO_AC3, false, false).isEmpty()
+                    && !MediaCodecUtil.getDecoderInfos(MimeTypes.AUDIO_E_AC3, false, false).isEmpty();
+        } catch (MediaCodecUtil.DecoderQueryException e) {
+            return false;
+        }
+    }
+
+    private void chooseVolume() {
+        List<String> labels = new ArrayList<>();
+        int checked = 0;
+        for (int i = 0; i < BOOSTS.length; i++) {
+            labels.add(BOOSTS[i] == 100 ? "Normal (100 %)" : BOOSTS[i] + " %");
+            if (BOOSTS[i] == settings.getInt("boost", 100)) checked = i;
+        }
+        choose("Amplification du volume", labels, checked, i -> {
+            settings.edit().putInt("boost", BOOSTS[i]).apply();
+            booster.gain = BOOSTS[i] / 100f;
+            if (BOOSTS[i] == 100 || !rawAudio) return;
+            if (!canDecodeDolby()) {
+                toast("Le son Dolby de cette vidéo est géré par la télé : l'amplification n'agit pas dessus");
+                return;
+            }
+            // Le son partait en Dolby vers la télé : on relance au même endroit en le décodant ici.
+            boolean playing = player.getPlayWhenReady();
+            restartAt = live() ? -1 : player.getCurrentPosition();
+            savePosition();
+            TrackSelectionParameters tracks = player.getTrackSelectionParameters();
+            player.release();
+            createPlayer();
+            player.setTrackSelectionParameters(tracks);
+            player.setPlaybackSpeed(live() ? 1f : speed);
+            start();
+            player.setPlayWhenReady(playing);
+        });
     }
 
     private void askResume(long at) {
@@ -210,7 +286,9 @@ public class PlayerActivity extends Activity implements Player.Listener {
         http.setDefaultRequestProperties(headers);
         MediaItem.Builder item = new MediaItem.Builder().setUri(c.url);
         if (forcedHls) item.setMimeType(MimeTypes.APPLICATION_M3U8);
-        player.setMediaItem(item.build(), c.kind == Channel.LIVE ? C.TIME_UNSET : Math.max(0, progress.position(c)));
+        player.setMediaItem(item.build(), c.kind == Channel.LIVE ? C.TIME_UNSET
+                : restartAt >= 0 ? restartAt : Math.max(0, progress.position(c)));
+        restartAt = -1;
         player.prepare();
         player.play();
     }
@@ -334,6 +412,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
         audioButton = findViewById(R.id.audio);
         aspectButton = findViewById(R.id.aspect);
         speedButton = findViewById(R.id.speed);
+        volumeButton = findViewById(R.id.volume);
+        volumeButton.setOnClickListener(v -> chooseVolume());
 
         root.setOnClickListener(v -> {
             if (controls.getVisibility() == View.VISIBLE) hideControls();
@@ -422,11 +502,11 @@ public class PlayerActivity extends Activity implements Player.Listener {
         if (!live() && total != C.TIME_UNSET && total > 0) {
             long at = pendingSeek >= 0 ? pendingSeek : player.getCurrentPosition();
             position.setText(time(at));
-            duration.setText(time(total));
+            duration.setText("-" + time(Math.max(0, total - at)));
             seekBar.setProgress((int) (at * 1000 / total));
             seekBar.setSecondaryProgress((int) (player.getBufferedPosition() * 1000 / total));
             long end = System.currentTimeMillis() + (long) ((total - at) / speed);
-            d.append("  ·  Fin à ").append(new SimpleDateFormat("HH:mm", Locale.FRANCE).format(new Date(end)));
+            d.append("  ·  Durée ").append(time(total)).append("  ·  Fin à ").append(new SimpleDateFormat("HH:mm", Locale.FRANCE).format(new Date(end)));
         }
         detail.setText(d);
         playButton.setImageResource(player.getPlayWhenReady() ? R.drawable.ic_pause : R.drawable.ic_play);
@@ -435,6 +515,7 @@ public class PlayerActivity extends Activity implements Player.Listener {
         audioButton.setText("Audio" + (audio == null ? "" : " : " + audio));
         subsOptions.setText("Langue et taille");
         aspectButton.setText("Image : " + ASPECTS[settings.getInt("aspect", 0)]);
+        volumeButton.setText("Volume : " + settings.getInt("boost", 100) + " %");
         speedButton.setText("Vitesse : " + speedLabel(speed));
     }
 
