@@ -86,14 +86,25 @@ public class PlayerActivity extends Activity implements Player.Listener {
     private int retries;
     private boolean forcedHls;
     private float ratio;
-    private SharedPreferences positions;
+    private Progress progress;
+    private Channel show;              // série à laquelle appartiennent les épisodes lus
+    private boolean askResume;
+    private final Runnable autosave = new Runnable() {
+        @Override public void run() {
+            // Enregistrement régulier : une coupure de courant ne fait perdre que quelques secondes.
+            if (player != null && player.isPlaying() && pendingSeek < 0) savePosition();
+            handler.postDelayed(this, 10000);
+        }
+    };
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         list = MainActivity.playing;
         if (list.isEmpty()) { finish(); return; }
         setContentView(R.layout.player);
-        positions = getSharedPreferences("positions", MODE_PRIVATE);
+        progress = Progress.get(this);
+        show = MainActivity.playingShow;
+        askResume = state == null && !getIntent().getBooleanExtra("resume", false);
         root = findViewById(R.id.root);
         surface = findViewById(R.id.surface);
         buffering = findViewById(R.id.buffering);
@@ -121,7 +132,32 @@ public class PlayerActivity extends Activity implements Player.Listener {
                 .build(), true);
         player.setVideoSurfaceView(surface);
         player.addListener(this);
-        play();
+        info.setVisibility(View.GONE);
+        buffering.setVisibility(View.GONE);
+        handler.postDelayed(autosave, 10000);
+        long at = progress.position(current());
+        if (askResume && at > 0) askResume(at);
+        else play();
+    }
+
+    private void askResume(long at) {
+        openDialog = new AlertDialog.Builder(this)
+                .setTitle(current().name)
+                .setItems(new String[] {"Reprendre à " + time(at), "Revoir depuis le début"}, (d, i) -> {
+                    askResume = false;
+                    openDialog = null;
+                    if (i == 1) progress.clear(current());
+                    if (player != null) play();
+                })
+                .setOnCancelListener(d -> finish())
+                .create();
+        openDialog.show();
+    }
+
+    /** Avant onStop : la liste, qui réapparaît entre les deux, affiche ainsi l'avancement à jour. */
+    @Override protected void onPause() {
+        if (player != null) savePosition();
+        super.onPause();
     }
 
     @Override protected void onStop() {
@@ -143,14 +179,15 @@ public class PlayerActivity extends Activity implements Player.Listener {
         if (live() || player.getDuration() == C.TIME_UNSET) return;
         commitSeek();
         long at = player.getCurrentPosition(), total = player.getDuration();
-        if (at < 60000 || at > total * 0.95) positions.edit().remove(current().url).apply();
-        else positions.edit().putLong(current().url, at).apply();
+        progress.save(current(), show, at, total);
+        if (show != null && at > total * 0.95 && MainActivity.playingIndex == list.size() - 1) progress.finish(show);
     }
 
     private Channel current() { return list.get(MainActivity.playingIndex); }
 
     private void play() {
         retries = 0;
+        askResume = false;
         forcedHls = false;
         announced = false;
         pendingSeek = -1;
@@ -173,7 +210,7 @@ public class PlayerActivity extends Activity implements Player.Listener {
         http.setDefaultRequestProperties(headers);
         MediaItem.Builder item = new MediaItem.Builder().setUri(c.url);
         if (forcedHls) item.setMimeType(MimeTypes.APPLICATION_M3U8);
-        player.setMediaItem(item.build(), c.kind == Channel.LIVE ? C.TIME_UNSET : positions.getLong(c.url, C.TIME_UNSET));
+        player.setMediaItem(item.build(), c.kind == Channel.LIVE ? C.TIME_UNSET : Math.max(0, progress.position(c)));
         player.prepare();
         player.play();
     }
@@ -191,8 +228,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
         if (error == null && !live() && player != null && player.getDuration() != C.TIME_UNSET)
             detail = (player.getPlayWhenReady() ? "" : "Pause  ·  ")
                     + time(player.getCurrentPosition()) + " / " + time(player.getDuration());
-        long resume = live() ? 0 : positions.getLong(c.url, 0);
-        if (error == null && resume > 0) detail += "\nReprise à " + time(resume) + "  ·  touche Précédent : revenir au début";
+        long resume = live() ? 0 : progress.position(c);
+        if (error == null && !announced && resume > 0) detail += "\nReprise à " + time(resume) + "  ·  touche Précédent : revenir au début";
         String text = (live() ? (MainActivity.playingIndex + 1) + "   " : "") + c.name + "\n" + detail;
         info.setText(text);
         if (error != null) hideControls();

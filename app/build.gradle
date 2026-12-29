@@ -7,8 +7,8 @@ android {
         applicationId 'app.lecteurm3u'
         minSdk 22        // Fire OS 5 et plus
         targetSdk 34
-        versionCode 7
-        versionName '1.6'
+        versionCode 8
+        versionName '1.7'
     }
     signingConfigs {
         perso {          // clé d'usage personnel : permet les mises à jour sans désinstaller
