@@ -1,6 +1,7 @@
 package app.lecteurm3u;
 
 import android.app.Activity;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -24,6 +25,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class PlayerActivity extends Activity implements Player.Listener {
@@ -42,12 +44,14 @@ public class PlayerActivity extends Activity implements Player.Listener {
     private int retries;
     private boolean forcedHls;
     private float ratio;
+    private SharedPreferences positions;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         list = MainActivity.playing;
         if (list.isEmpty()) { finish(); return; }
         setContentView(R.layout.player);
+        positions = getSharedPreferences("positions", MODE_PRIVATE);
         root = findViewById(R.id.root);
         surface = findViewById(R.id.surface);
         buffering = findViewById(R.id.buffering);
@@ -71,6 +75,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
                 .setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build(), true);
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setPreferredAudioLanguage("fr").build());
         player.setVideoSurfaceView(surface);
         player.addListener(this);
         play();
@@ -79,10 +85,21 @@ public class PlayerActivity extends Activity implements Player.Listener {
     @Override protected void onStop() {
         handler.removeCallbacksAndMessages(null);
         if (player != null) {
+            savePosition();
             player.release();
             player = null;
         }
         super.onStop();
+    }
+
+    private boolean live() { return current().kind == Channel.LIVE; }
+
+    /** Films et épisodes reprennent là où ils ont été arrêtés. */
+    private void savePosition() {
+        if (live() || player.getDuration() == C.TIME_UNSET) return;
+        long at = player.getCurrentPosition(), total = player.getDuration();
+        if (at < 60000 || at > total * 0.95) positions.edit().remove(current().url).apply();
+        else positions.edit().putLong(current().url, at).apply();
     }
 
     private Channel current() { return list.get(MainActivity.playingIndex); }
@@ -103,12 +120,13 @@ public class PlayerActivity extends Activity implements Player.Listener {
         http.setDefaultRequestProperties(headers);
         MediaItem.Builder item = new MediaItem.Builder().setUri(c.url);
         if (forcedHls) item.setMimeType(MimeTypes.APPLICATION_M3U8);
-        player.setMediaItem(item.build());
+        player.setMediaItem(item.build(), c.kind == Channel.LIVE ? C.TIME_UNSET : positions.getLong(c.url, C.TIME_UNSET));
         player.prepare();
         player.play();
     }
 
     private void zap(int step) {
+        savePosition();
         int n = list.size();
         MainActivity.playingIndex = ((MainActivity.playingIndex + step) % n + n) % n;
         play();
@@ -116,11 +134,21 @@ public class PlayerActivity extends Activity implements Player.Listener {
 
     private void showInfo(String error) {
         Channel c = current();
-        String text = (MainActivity.playingIndex + 1) + "   " + c.name + "\n" + (error != null ? error : c.group);
+        String detail = error != null ? error : c.group;
+        if (error == null && !live() && player != null && player.getDuration() != C.TIME_UNSET)
+            detail = (player.getPlayWhenReady() ? "" : "Pause  ·  ")
+                    + time(player.getCurrentPosition()) + " / " + time(player.getDuration());
+        String text = (live() ? (MainActivity.playingIndex + 1) + "   " : "") + c.name + "\n" + detail;
         info.setText(text);
         info.setVisibility(View.VISIBLE);
         handler.removeCallbacks(hideInfo);
         if (error == null) handler.postDelayed(hideInfo, 4000);
+    }
+
+    private static String time(long ms) {
+        long s = ms / 1000;
+        return s >= 3600 ? String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                : String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60);
     }
 
     @Override public void onPlaybackStateChanged(int state) {
@@ -128,6 +156,11 @@ public class PlayerActivity extends Activity implements Player.Listener {
         if (state == Player.STATE_READY) {
             retries = 0;
             showInfo(null);
+        }
+        if (state == Player.STATE_ENDED && !live()) {
+            // Fin d'un épisode : on enchaîne. Fin d'un film : retour à la liste.
+            if (current().kind == Channel.SERIES && MainActivity.playingIndex + 1 < list.size()) handler.post(() -> zap(1));
+            else finish();
         }
     }
 
@@ -180,21 +213,24 @@ public class PlayerActivity extends Activity implements Player.Listener {
         switch (key) {
             case KeyEvent.KEYCODE_DPAD_UP:
             case KeyEvent.KEYCODE_CHANNEL_UP:
-                if (event.getRepeatCount() == 0) zap(1);
+                if (event.getRepeatCount() == 0) change(1);
                 return true;
             case KeyEvent.KEYCODE_DPAD_DOWN:
             case KeyEvent.KEYCODE_CHANNEL_DOWN:
-                if (event.getRepeatCount() == 0) zap(-1);
+                if (event.getRepeatCount() == 0) change(-1);
                 return true;
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
                 if (event.getRepeatCount() > 0) return true;
-                if (player.getPlayerError() != null) play();
+                if (player.getPlayerError() != null) {
+                    savePosition();
+                    play();
+                } else if (!live()) togglePause();
                 else if (!player.isPlaying() && player.getPlaybackState() == Player.STATE_READY) player.play();
                 else showInfo(null);
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                player.setPlayWhenReady(!player.getPlayWhenReady());
+                togglePause();
                 return true;
             case KeyEvent.KEYCODE_MEDIA_PLAY:
                 player.play();
@@ -204,15 +240,34 @@ public class PlayerActivity extends Activity implements Player.Listener {
                 return true;
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_MEDIA_REWIND:
-                seek(-10000);
+                seek(-step(event));
                 return true;
             case KeyEvent.KEYCODE_DPAD_RIGHT:
             case KeyEvent.KEYCODE_MEDIA_FAST_FORWARD:
-                seek(10000);
+                seek(step(event));
                 return true;
             default:
                 return super.onKeyDown(key, event);
         }
+    }
+
+    /** Haut/Bas : chaîne ou épisode suivant ; sans effet pendant un film, pour ne pas le quitter par erreur. */
+    private void change(int step) {
+        int next = MainActivity.playingIndex + step;
+        if (live()) zap(step);
+        else if (current().kind == Channel.SERIES && next >= 0 && next < list.size()) zap(step);
+        else showInfo(null);
+    }
+
+    private void togglePause() {
+        player.setPlayWhenReady(!player.getPlayWhenReady());
+        showInfo(null);
+    }
+
+    /** Touche maintenue : on avance de plus en plus vite. */
+    private static long step(KeyEvent e) {
+        int n = e.getRepeatCount();
+        return n > 30 ? 60000 : n > 8 ? 30000 : 10000;
     }
 
     /** Avance/recul uniquement pour les vidéos, pas pour le direct. */
@@ -220,5 +275,6 @@ public class PlayerActivity extends Activity implements Player.Listener {
         long duration = player.getDuration();
         if (player.isCurrentMediaItemLive() || !player.isCurrentMediaItemSeekable() || duration == C.TIME_UNSET) return;
         player.seekTo(Math.max(0, Math.min(duration, player.getCurrentPosition() + delta)));
+        showInfo(null);
     }
 }

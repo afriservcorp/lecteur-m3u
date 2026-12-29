@@ -4,8 +4,8 @@
     <string name="setup_help">Astuce : dans l\'application Fire TV du téléphone, vous pouvez coller l\'adresse avec le clavier.</string>
     <string name="url_hint">https://exemple.com/liste.m3u</string>
     <string name="load">Charger la liste</string>
-    <string name="search">Rechercher une chaîne</string>
+    <string name="search">Rechercher</string>
     <string name="refresh">Actualiser</string>
-    <string name="change">Changer l\'adresse</string>
-    <string name="empty">Aucune chaîne ici</string>
+    <string name="change">Adresse</string>
+    <string name="empty">Rien à afficher ici</string>
 </resources>

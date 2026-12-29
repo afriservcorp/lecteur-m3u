@@ -5,10 +5,13 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.text.Editable;
+import android.text.SpannableString;
+import android.text.style.RelativeSizeSpan;
 import android.text.TextWatcher;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ListView;
 import android.widget.TextView;
@@ -18,11 +21,10 @@ import java.io.File;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -33,19 +35,26 @@ public class MainActivity extends Activity {
     static int playingIndex;
 
     private static final long MAX_AGE_MS = 12 * 3600 * 1000L;
-    private static final String ALL = "Toutes les chaînes", FAVORITES = "★ Favoris";
+    private static final String ALL = "\u0001all", FAVORITES = "\u0001fav";
+    private static final String[] ALL_LABELS = {"Toutes les chaînes", "Tous les films", "Toutes les séries"};
+    private static final String[] TAB_LABELS = {"Direct", "Films", "Séries"};
+    private static final String[] NOUNS = {" chaînes", " films", " séries"};
 
     private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ExecutorService episodesIo = Executors.newSingleThreadExecutor();
+    private final Button[] tabs = new Button[3], cards = new Button[3];
+    private int kind = Channel.LIVE;
+    private Channel openShow;          // série dont on affiche les épisodes
+    private int showRequest;           // ignore la réponse d'une série qu'on a quittée
     private SharedPreferences prefs;
     private File cache;
 
-    private View setup, browser, progress, empty;
+    private View setup, home, browser, progress;
     private EditText urlField, search;
     private ListView groupList, channelList;
-    private TextView status;
+    private TextView status, empty;
 
-    private List<Channel> all = new ArrayList<>();
-    private final Map<String, List<Channel>> byGroup = new LinkedHashMap<>();
+    private Catalog catalog = new Catalog(new ArrayList<Channel>());
     private final List<String> groups = new ArrayList<>();
     private List<Channel> shown = new ArrayList<>();
     private String group = ALL;
@@ -56,7 +65,7 @@ public class MainActivity extends Activity {
         @Override public int getCount() { return groups.size(); }
         @Override void bind(TextView t, int i) {
             String g = groups.get(i);
-            t.setText(g + "  (" + channelsOf(g).size() + ")");
+            t.setText((g.equals(ALL) ? ALL_LABELS[kind] : g.equals(FAVORITES) ? "★ Favoris" : g) + "  (" + channelsOf(g).size() + ")");
             t.setTextColor(getColorCompat(g.equals(group) ? R.color.accent : R.color.text));
         }
     };
@@ -65,7 +74,7 @@ public class MainActivity extends Activity {
         @Override public int getCount() { return shown.size(); }
         @Override void bind(TextView t, int i) {
             Channel c = shown.get(i);
-            t.setText((i + 1) + "   " + c.name + (favorites.contains(c.url) ? "   ★" : ""));
+            t.setText((c.kind == Channel.LIVE ? (i + 1) + "   " : "") + c.name + (favorites.contains(c.url) ? "   ★" : ""));
         }
     };
 
@@ -73,10 +82,12 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         setContentView(R.layout.main);
         prefs = getSharedPreferences("app", MODE_PRIVATE);
-        cache = new File(getFilesDir(), "liste.m3u");
+        cache = new File(getFilesDir(), "liste2.m3u");
+        new File(getFilesDir(), "liste.m3u").delete();   // cache de la version 1.1, sans films ni séries
         favorites = new HashSet<>(prefs.getStringSet("favorites", new HashSet<String>()));
 
         setup = findViewById(R.id.setup);
+        home = findViewById(R.id.home);
         browser = findViewById(R.id.browser);
         progress = findViewById(R.id.progress);
         empty = findViewById(R.id.empty);
@@ -86,12 +97,25 @@ public class MainActivity extends Activity {
         channelList = findViewById(R.id.channels);
         status = findViewById(R.id.status);
 
+        int[] ids = {R.id.tab_live, R.id.tab_movies, R.id.tab_series};
+        int[] cardIds = {R.id.card_live, R.id.card_movies, R.id.card_series};
+        for (int i = 0; i < 3; i++) {
+            final int k = i;
+            cards[i] = findViewById(cardIds[i]);
+            cards[i].setOnClickListener(v -> openSection(k));
+            tabs[i] = findViewById(ids[i]);
+            tabs[i].setOnClickListener(v -> openTab(k));
+        }
+        tabs[kind].setSelected(true);
         groupList.setAdapter(groupAdapter);
         channelList.setAdapter(channelAdapter);
 
         findViewById(R.id.load).setOnClickListener(v -> submitUrl());
         findViewById(R.id.refresh).setOnClickListener(v -> load(savedUrl(), false));
         findViewById(R.id.change).setOnClickListener(v -> showSetup());
+        findViewById(R.id.home_refresh).setOnClickListener(v -> load(savedUrl(), false));
+        findViewById(R.id.home_change).setOnClickListener(v -> showSetup());
+        labelCards();
 
         groupList.setOnItemClickListener((p, v, i, id) -> {
             group = groups.get(i);
@@ -102,13 +126,17 @@ public class MainActivity extends Activity {
             if (!shown.isEmpty()) channelList.requestFocus();
         });
         channelList.setOnItemClickListener((p, v, i, id) -> {
+            if (shown.get(i).kind == Channel.SERIES && openShow == null) {
+                openEpisodes(shown.get(i));
+                return;
+            }
             playing = shown;
             playingIndex = i;
             returning = true;
             startActivity(new Intent(this, PlayerActivity.class));
         });
         channelList.setOnItemLongClickListener((p, v, i, id) -> {
-            toggleFavorite(shown.get(i));
+            if (openShow == null) toggleFavorite(shown.get(i));
             return true;
         });
         search.addTextChangedListener(new TextWatcher() {
@@ -118,7 +146,10 @@ public class MainActivity extends Activity {
         });
 
         if (savedUrl().isEmpty()) showSetup();
-        else load(savedUrl(), true);
+        else {
+            showHome();
+            load(savedUrl(), true);
+        }
     }
 
     @Override protected void onResume() {
@@ -134,26 +165,57 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         io.shutdownNow();
+        episodesIo.shutdownNow();
         super.onDestroy();
     }
 
     @Override public void onBackPressed() {
-        if (setup.getVisibility() == View.VISIBLE && !all.isEmpty()) showBrowser();
+        if (setup.getVisibility() == View.VISIBLE && catalog.size > 0) showHome();
+        else if (openShow != null) closeEpisodes();
         else if (browser.getVisibility() == View.VISIBLE && channelList.hasFocus()) groupList.requestFocus();
+        else if (browser.getVisibility() == View.VISIBLE) showHome();
         else super.onBackPressed();
     }
 
     private String savedUrl() { return prefs.getString("url", ""); }
 
     private void showSetup() {
+        home.setVisibility(View.GONE);
         browser.setVisibility(View.GONE);
         setup.setVisibility(View.VISIBLE);
         if (urlField.length() == 0) urlField.setText(savedUrl());
         urlField.requestFocus();
     }
 
+    /** Premier écran : le logo et les trois dossiers Direct, Films et Séries. */
+    private void showHome() {
+        setup.setVisibility(View.GONE);
+        browser.setVisibility(View.GONE);
+        home.setVisibility(View.VISIBLE);
+        cards[kind].requestFocus();
+    }
+
+    private void labelCards() {
+        for (int i = 0; i < 3; i++) {
+            String count = catalog.size == 0 ? "" : "\n" + catalog.all.get(i).size() + NOUNS[i];
+            SpannableString label = new SpannableString(TAB_LABELS[i] + count);
+            label.setSpan(new RelativeSizeSpan(1.9f), 0, TAB_LABELS[i].length(), 0);
+            cards[i].setText(label);
+        }
+    }
+
+    private void openSection(int k) {
+        if (catalog.size == 0) {
+            toast(loading ? "Chargement de la liste en cours, patientez" : "Aucune liste chargée");
+            return;
+        }
+        openTab(k);
+        showBrowser();
+    }
+
     private void showBrowser() {
         setup.setVisibility(View.GONE);
+        home.setVisibility(View.GONE);
         browser.setVisibility(View.VISIBLE);
         if (shown.isEmpty()) groupList.requestFocus();
         else channelList.requestFocus();
@@ -188,16 +250,21 @@ public class MainActivity extends Activity {
                     List<Channel> cached = Playlist.readCache(cache, url);
                     if (!cached.isEmpty()) {
                         displayed = true;
-                        runOnUiThread(() -> display(cached));
+                        final Catalog c = new Catalog(cached);
+                        runOnUiThread(() -> display(c));
                     }
                 } catch (Exception ignored) { /* cache illisible : on retélécharge */ }
             }
             String error = null;
             if (!displayed || stale) {
                 try {
-                    List<Channel> fresh = Playlist.download(url, cache);
+                    Playlist.Result fresh = Playlist.download(url, cache);
+                    final Catalog c = new Catalog(fresh.list);
                     prefs.edit().putString("url", url).apply();
-                    runOnUiThread(() -> display(fresh));
+                    runOnUiThread(() -> {
+                        display(c);
+                        if (fresh.warning != null) toast(fresh.warning);
+                    });
                 } catch (Exception e) {
                     error = describe(e);
                 }
@@ -208,7 +275,7 @@ public class MainActivity extends Activity {
                 progress.setVisibility(View.GONE);
                 if (message != null) {
                     toast("Chargement impossible : " + message);
-                    if (all.isEmpty()) showSetup();
+                    if (catalog.size == 0) showSetup();
                 }
             });
         });
@@ -220,56 +287,115 @@ public class MainActivity extends Activity {
         return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
     }
 
-    private void display(List<Channel> list) {
+    private void display(Catalog c) {
         if (isFinishing()) return;
-        all = list;
-        byGroup.clear();
-        for (Channel c : list) {
-            List<Channel> l = byGroup.get(c.group);
-            if (l == null) byGroup.put(c.group, l = new ArrayList<>());
-            l.add(c);
-        }
+        catalog = c;
+        labelCards();
         rebuildGroups();
-        if (!groups.contains(group)) group = ALL;
+        if (openShow == null) showChannels();
+        if (setup.getVisibility() == View.VISIBLE) showHome();
+    }
+
+    private void openTab(int k) {
+        kind = k;
+        group = ALL;
+        for (int i = 0; i < 3; i++) tabs[i].setSelected(i == k);
+        openShow = null;
+        showRequest++;
+        search.setText("");
+        rebuildGroups();
         showChannels();
-        groupAdapter.notifyDataSetChanged();
-        status.setText(list.size() + " chaînes  ·  OK : regarder  ·  OK maintenu : ajouter ou retirer des favoris");
-        if (browser.getVisibility() != View.VISIBLE) showBrowser();
+        groupList.setSelection(0);
+        channelList.setSelection(0);
     }
 
     private void rebuildGroups() {
         groups.clear();
         groups.add(ALL);
         groups.add(FAVORITES);
-        groups.addAll(byGroup.keySet());
+        groups.addAll(catalog.groups.get(kind).keySet());
+        if (!groups.contains(group)) group = ALL;
         refreshFavorites();
+        groupAdapter.notifyDataSetChanged();
+    }
+
+    private void openEpisodes(final Channel show) {
+        if (show.episodes != null) {
+            showEpisodes(show, show.episodes);
+            return;
+        }
+        final int request = ++showRequest;
+        progress.setVisibility(View.VISIBLE);
+        episodesIo.execute(() -> {
+            List<Channel> found = Collections.emptyList();
+            String error = null;
+            try {
+                found = Xtream.episodes(show, new File(getCacheDir(), "episodes.json"));
+                if (found.isEmpty()) error = "aucun épisode disponible";
+            } catch (Exception e) {
+                error = describe(e);
+            }
+            final List<Channel> list = found;
+            final String message = error;
+            runOnUiThread(() -> {
+                if (!loading) progress.setVisibility(View.GONE);
+                if (request != showRequest || isFinishing()) return;
+                if (message != null) toast(show.name + " : " + message);
+                else showEpisodes(show, list);
+            });
+        });
+    }
+
+    private void showEpisodes(Channel show, List<Channel> episodes) {
+        openShow = show;
+        shown = episodes;
+        channelAdapter.notifyDataSetChanged();
+        channelList.setSelection(0);
+        channelList.requestFocus();
+        status.setText(show.name + "  ·  " + episodes.size() + " épisodes  ·  Retour : liste des séries");
+    }
+
+    private void closeEpisodes() {
+        Channel show = openShow;
+        showChannels();
+        int at = shown.indexOf(show);
+        if (shown.isEmpty()) groupList.requestFocus();
+        else {
+            channelList.requestFocus();
+            channelList.setSelection(Math.max(0, at));
+        }
     }
 
     private List<Channel> favoriteChannels = new ArrayList<>();
 
     private void refreshFavorites() {
         favoriteChannels = new ArrayList<>();
-        for (Channel c : all) if (favorites.contains(c.url)) favoriteChannels.add(c);
+        for (Channel c : catalog.all.get(kind)) if (favorites.contains(c.url)) favoriteChannels.add(c);
     }
 
     private List<Channel> channelsOf(String g) {
-        if (g.equals(ALL)) return all;
+        if (g.equals(ALL)) return catalog.all.get(kind);
         if (g.equals(FAVORITES)) return favoriteChannels;
-        List<Channel> l = byGroup.get(g);
+        List<Channel> l = catalog.groups.get(kind).get(g);
         return l == null ? new ArrayList<Channel>() : l;
     }
 
-    /** Une recherche porte sur toutes les chaînes ; sinon on affiche la catégorie choisie. */
+    /** Une recherche porte sur tout l'onglet ; sinon on affiche la catégorie choisie. */
     private void showChannels() {
+        openShow = null;
+        showRequest++;
         String q = search.getText().toString().trim().toLowerCase(Locale.ROOT);
         if (q.isEmpty()) {
             shown = channelsOf(group);
         } else {
             List<Channel> found = new ArrayList<>();
-            for (Channel c : all) if (c.name.toLowerCase(Locale.ROOT).contains(q)) found.add(c);
+            for (Channel c : catalog.all.get(kind)) if (c.name.toLowerCase(Locale.ROOT).contains(q)) found.add(c);
             shown = found;
         }
         channelAdapter.notifyDataSetChanged();
+        status.setText(catalog.all.get(kind).size() + NOUNS[kind]
+                + "  ·  OK : ouvrir  ·  OK maintenu : ajouter ou retirer des favoris");
+        empty.setText(catalog.all.get(kind).isEmpty() ? "Cette liste ne contient pas de" + NOUNS[kind] : getString(R.string.empty));
         empty.setVisibility(shown.isEmpty() ? View.VISIBLE : View.GONE);
     }
 

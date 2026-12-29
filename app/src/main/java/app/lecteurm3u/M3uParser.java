@@ -30,7 +30,7 @@ final class M3uParser {
             if (line.startsWith("#EXT-X-")) {
                 // L'adresse est elle-même un flux HLS, pas une liste de chaînes.
                 out.clear();
-                out.add(new Channel("Flux direct", NO_GROUP, baseUrl, null, null));
+                out.add(new Channel("Flux direct", NO_GROUP, baseUrl, null, null, Channel.LIVE));
                 return out;
             }
             if (starts(line, "#EXTINF")) {
@@ -61,12 +61,31 @@ final class M3uParser {
                     String shared = groupPool.get(g);
                     if (shared == null) groupPool.put(g, shared = g);
                     String n = name == null || name.isEmpty() ? "Chaîne " + (out.size() + 1) : name;
-                    out.add(new Channel(n, shared, url, ua, ref));
+                    out.add(new Channel(n, shared, url, ua, ref, kind(url, n)));
                 }
                 name = group = ua = ref = null;
             }
         }
         return out;
+    }
+
+    /** Films et séries se reconnaissent au chemin de l'adresse ou au type de fichier. */
+    static int kind(String url, String name) {
+        if (Xtream.isShow(url) || url.contains("/series/")) return Channel.SERIES;
+        if (url.contains("/movie/")) return Channel.MOVIE;
+        if (url.contains("/live/")) return Channel.LIVE;
+        int end = url.length();
+        for (char stop : new char[] {'?', '#'}) {
+            int i = url.indexOf(stop);
+            if (i >= 0 && i < end) end = i;
+        }
+        String ext = url.substring(url.lastIndexOf('.', end - 1) + 1, end).toLowerCase(Locale.ROOT);
+        switch (ext) {
+            case "mp4": case "mkv": case "avi": case "mov": case "m4v": case "webm": case "wmv": case "flv":
+                return Catalog.isEpisode(name) ? Channel.SERIES : Channel.MOVIE;
+            default:
+                return Channel.LIVE;
+        }
     }
 
     private static boolean starts(String s, String prefix) {

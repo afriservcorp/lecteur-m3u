@@ -15,8 +15,9 @@ Activez les options développeur, autorisez l'application Downloader à installe
 puis saisissez l'adresse de l'APK dans Downloader.
 
 ## Télécommande
+- Onglets Direct, Films et Séries. Une série ouvre la liste de ses épisodes.
 - Liste : OK pour regarder, OK maintenu pour ajouter ou retirer des favoris, Retour vers les catégories.
-- Lecture : Haut/Bas pour changer de chaîne, OK pour les infos ou réessayer, Gauche/Droite pour ±10 s (vidéos).
+- Lecture : Haut/Bas pour changer de chaîne, OK pour les infos ou réessayer, Gauche/Droite pour avancer ou reculer (films et épisodes, reprise automatique).
 
 ## À savoir
 - `app/perso.jks` est une clé de signature personnelle, livrée dans le projet. Pour une diffusion publique, remplacez-la.
