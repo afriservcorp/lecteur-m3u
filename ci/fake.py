@@ -12,7 +12,12 @@ class S(SimpleHTTPRequestHandler):
         with open(f,'rb') as h:
             h.seek(a)
             try:
-                while b:=h.read(65536): s.wfile.write(b)
+                
+                import time
+                slow='902' in s.path or '/902' in s.requestline
+                while b:=h.read(8192 if slow else 65536):
+                    s.wfile.write(b)
+                    if slow: time.sleep(len(b)/(n/600*0.6))
             except OSError: pass
     def log_message(s,*a):pass
     def do_GET(s):
