@@ -337,7 +337,7 @@ public class PlayerActivity extends Activity implements Player.Listener {
                 + "  ·  Débit : " + Smooth.number(bandwidth / 1e6) + " Mb/s"
                 + "\nAudio : " + (a == null ? "?" : codec(a.sampleMimeType) + " " + a.channelCount + " canaux")
                 + (rawAudio ? " (direct)" : "") + "  ·  Ruptures : " + underruns
-                + "\n\n" + Smooth.verdict(stalls, seconds < 10 ? 0 : lost * 60 / seconds, heavy, software,
+                + "\n\n" + Smooth.verdict(stalls, seconds < 30 ? 0 : Math.max(0, lost - 10) * 60 / seconds, heavy, software,
                         fps, hz, seconds);
         set(stats, text);
     }
