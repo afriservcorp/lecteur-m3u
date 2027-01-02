@@ -14,6 +14,7 @@ final class Booster {
     private float reduction = 1f;
     private float release;
     private int channels = 2;
+    private short[] samples = new short[0];
 
     void configure(int sampleRate, int channelCount) {
         channels = channelCount;
@@ -28,14 +29,21 @@ final class Booster {
             out.put(in);
             return;
         }
-        int frame = channels * 2;
-        while (in.remaining() >= frame) {
-            int at = in.position(), peak = 0;
-            for (int c = 0; c < channels; c++) peak = Math.max(peak, Math.abs((int) in.getShort(at + c * 2)));
+        // Copie en bloc : bien plus léger que de lire les échantillons un par un dans le tampon.
+        int count = in.remaining() / 2;
+        if (samples.length < count) samples = new short[count];
+        short[] s = samples;
+        in.asShortBuffer().get(s, 0, count);
+        in.position(in.position() + count * 2);
+        for (int at = 0; at + channels <= count; at += channels) {
+            int peak = 0;
+            for (int c = 0; c < channels; c++) peak = Math.max(peak, Math.abs((int) s[at + c]));
             reduction += (1f - reduction) * release;
             if (peak * g * reduction > LIMIT) reduction = LIMIT / (peak * g);
             float factor = g * reduction;
-            for (int c = 0; c < channels; c++) out.putShort((short) Math.round(in.getShort() * factor));
+            for (int c = 0; c < channels; c++) s[at + c] = (short) (s[at + c] * factor);
         }
+        out.asShortBuffer().put(s, 0, count);
+        out.position(out.position() + count * 2);
     }
 }

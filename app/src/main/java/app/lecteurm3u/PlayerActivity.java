@@ -3,15 +3,19 @@ package app.lecteurm3u;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Color;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Display;
 import android.view.KeyEvent;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.ImageButton;
 import android.widget.SeekBar;
@@ -33,6 +37,8 @@ import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.exoplayer.DecoderCounters;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
@@ -92,6 +98,28 @@ public class PlayerActivity extends Activity implements Player.Listener {
     private boolean rawAudio;          // le son part tel quel vers la télé : aucun réglage possible
     private long restartAt = -1;
     private Button volumeButton;
+    private TextView stats;
+    private double fps;                // cadence mesurée ; 0 = pas encore connue
+    private boolean modeTried, waitingScreen, software;
+    private String decoder = "";
+    private int stalls, underruns;
+    private long lastSeek, watchStart, bandwidth;
+    private final Runnable statsTick = new Runnable() {
+        @Override public void run() {
+            updateStats();
+            handler.postDelayed(this, 1000);
+        }
+    };
+    private final Runnable screenReady = this::screenReady;
+    private final DisplayManager.DisplayListener displayListener = new DisplayManager.DisplayListener() {
+        @Override public void onDisplayAdded(int id) {}
+        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayChanged(int id) {
+            if (!waitingScreen) return;
+            handler.removeCallbacks(screenReady);
+            handler.postDelayed(screenReady, 700);       // le temps que la télé se resynchronise
+        }
+    };
     private SurfaceView surface;
     private TextView info;
     private ExoPlayer player;
@@ -141,6 +169,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
         info.setVisibility(View.GONE);
         buffering.setVisibility(View.GONE);
         handler.postDelayed(autosave, 10000);
+        ((DisplayManager) getSystemService(DISPLAY_SERVICE)).registerDisplayListener(displayListener, handler);
+        if (settings.getBoolean("stats", false)) showStats();
         long at = progress.position(current());
         if (askResume && at > 0) askResume(at);
         else play();
@@ -152,6 +182,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
         rawAudio = false;
         player = new ExoPlayer.Builder(this, renderers())
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(this, http)))
+                .setLoadControl(loadControl())
+                .setWakeMode(C.WAKE_MODE_NETWORK)        // Wi-Fi maintenu à pleine puissance pendant la lecture
                 .build();
         player.setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
@@ -163,12 +195,175 @@ public class PlayerActivity extends Activity implements Player.Listener {
             @Override public void onAudioTrackInitialized(EventTime time, AudioSink.AudioTrackConfig config) {
                 rawAudio = config.encoding != C.ENCODING_PCM_16BIT;
             }
+
+            @Override public void onVideoDecoderInitialized(EventTime time, String name, long at, long ms) {
+                decoder = name;
+                String n = name.toLowerCase(Locale.ROOT);
+                software = n.startsWith("omx.google.") || n.startsWith("c2.android.") || n.startsWith("c2.google.");
+            }
+
+            @Override public void onAudioUnderrun(EventTime time, int size, long sizeMs, long sinceMs) { underruns++; }
+
+            @Override public void onBandwidthEstimate(EventTime time, int ms, long bytes, long bitrate) {
+                if (ms > 0 && bytes > 0) bandwidth = bitrate;
+            }
         });
+    }
+
+    /**
+     * Réserve remplie par vagues (30 à 60 s) : avec le réglage d'origine, le serveur est lu au compte-gouttes
+     * et certains finissent par ralentir la connexion. Taille limitée, la Fire TV ayant peu de mémoire.
+     */
+    private static DefaultLoadControl loadControl() {
+        long bytes = Math.max(32L << 20, Math.min(100L << 20, Runtime.getRuntime().maxMemory() / 3));
+        return new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(30000, 60000, 2500, 5000)
+                .setTargetBufferBytes((int) bytes)
+                .build();
+    }
+
+    // ---------------------------------------------------------------- Fluidité
+
+    private void watchFrames() {
+        fps = 0;
+        modeTried = false;
+        stalls = 0;
+        underruns = 0;
+        watchStart = System.currentTimeMillis();
+        final Smooth.Meter meter = new Smooth.Meter();
+        final ExoPlayer current = player;
+        final boolean[] done = {false};
+        player.setVideoFrameMetadataListener((timeUs, releaseNs, format, media) -> {
+            if (done[0]) return;
+            double found = meter.add(timeUs);
+            if (found <= 0) return;
+            done[0] = true;
+            handler.post(() -> {
+                if (player != current) return;
+                fps = found;
+                matchScreen();
+            });
+        });
+    }
+
+    private boolean matchEnabled() { return settings.getBoolean("matchScreen", true); }
+
+    /** Un film à 24 images/s saccade sur un écran à 60 Hz : on demande à la télé une fréquence adaptée. */
+    private void matchScreen() {
+        if (Build.VERSION.SDK_INT < 23 || live() || !matchEnabled() || modeTried || fps <= 0) return;
+        modeTried = true;
+        Display display = getWindowManager().getDefaultDisplay();
+        Display.Mode now = display.getMode();
+        List<Display.Mode> same = new ArrayList<>();
+        for (Display.Mode m : display.getSupportedModes())
+            if (m.getPhysicalWidth() == now.getPhysicalWidth() && m.getPhysicalHeight() == now.getPhysicalHeight()) same.add(m);
+        double[] rates = new double[same.size()];
+        for (int i = 0; i < rates.length; i++) rates[i] = same.get(i).getRefreshRate();
+        int best = Smooth.bestRate(rates, now.getRefreshRate(), fps);
+        if (best < 0) return;
+        // La télé devient noire un instant : la vidéo attend.
+        if (player.getPlayWhenReady()) {
+            waitingScreen = true;
+            player.setPlayWhenReady(false);
+            handler.postDelayed(screenReady, 3000);
+        }
+        setScreenMode(same.get(best).getModeId());
+    }
+
+    private void setScreenMode(int id) {
+        if (Build.VERSION.SDK_INT < 23) return;
+        WindowManager.LayoutParams p = getWindow().getAttributes();
+        if (p.preferredDisplayModeId == id) return;
+        p.preferredDisplayModeId = id;
+        getWindow().setAttributes(p);
+    }
+
+    private void screenReady() {
+        handler.removeCallbacks(screenReady);
+        if (!waitingScreen) return;
+        waitingScreen = false;
+        if (player != null) player.setPlayWhenReady(true);
+    }
+
+    private void showInfos() {
+        boolean on = stats.getVisibility() == View.VISIBLE;
+        List<String> labels = new ArrayList<>();
+        labels.add(on ? "Masquer le diagnostic" : "Afficher le diagnostic");
+        labels.add("Adapter l'écran à la cadence du film : " + (matchEnabled() ? "oui" : "non"));
+        choose("Fluidité de lecture", labels, -1, i -> {
+            if (i == 0) {
+                settings.edit().putBoolean("stats", !on).apply();
+                if (on) hideStats();
+                else showStats();
+            } else {
+                settings.edit().putBoolean("matchScreen", !matchEnabled()).apply();
+                modeTried = false;
+                if (matchEnabled()) matchScreen();
+                else setScreenMode(0);
+            }
+        });
+    }
+
+    private void showStats() {
+        handler.removeCallbacks(statsTick);
+        stats.setVisibility(View.VISIBLE);
+        statsTick.run();
+    }
+
+    private void hideStats() {
+        handler.removeCallbacks(statsTick);
+        stats.setVisibility(View.GONE);
+    }
+
+    private void updateStats() {
+        if (player == null) return;
+        Format v = player.getVideoFormat(), a = player.getAudioFormat();
+        DecoderCounters c = player.getVideoDecoderCounters();
+        if (c != null) c.ensureUpdated();
+        int lost = c == null ? 0 : c.droppedBufferCount, shown = c == null ? 0 : c.renderedOutputBufferCount;
+        double seconds = Math.min((System.currentTimeMillis() - watchStart) / 1000.0, fps > 0 ? (shown + lost) / fps : 1e9);
+        double hz = getWindowManager().getDefaultDisplay().getRefreshRate();
+        boolean heavy = false;
+        for (Tracks.Group g : player.getCurrentTracks().getGroups())
+            if (g.getType() == C.TRACK_TYPE_VIDEO && !g.isSupported()) heavy = true;
+        String text = "NEZEKO " + BuildInfo.VERSION + "  ·  " + Build.MODEL + "  ·  Android " + Build.VERSION.RELEASE
+                + "\nVidéo : " + (v == null ? "?" : codec(v.sampleMimeType) + " " + v.width + "x" + v.height)
+                + (fps > 0 ? "  ·  " + Smooth.number(fps) + " images/s" : "")
+                + "\nDécodeur : " + decoder + (software ? " (logiciel)" : "")
+                + "\nÉcran : " + Smooth.number(hz) + " Hz" + rates()
+                + "\nImages perdues : " + lost + " sur " + (shown + lost)
+                + "\nRéserve : " + player.getTotalBufferedDuration() / 1000 + " s  ·  Coupures : " + stalls
+                + "  ·  Débit : " + Smooth.number(bandwidth / 1e6) + " Mb/s"
+                + "\nAudio : " + (a == null ? "?" : codec(a.sampleMimeType) + " " + a.channelCount + " canaux")
+                + (rawAudio ? " (direct)" : "") + "  ·  Ruptures : " + underruns
+                + "\n\n" + Smooth.verdict(stalls, seconds < 10 ? 0 : lost * 60 / seconds, heavy, software,
+                        live() ? 0 : fps, hz, live() ? 0 : seconds);
+        stats.setText(text);
+    }
+
+    private String rates() {
+        if (Build.VERSION.SDK_INT < 23) return "";
+        StringBuilder b = new StringBuilder("  ·  possibles :");
+        Display.Mode now = getWindowManager().getDefaultDisplay().getMode();
+        for (Display.Mode m : getWindowManager().getDefaultDisplay().getSupportedModes())
+            if (m.getPhysicalHeight() == now.getPhysicalHeight()) b.append(' ').append(Smooth.number(m.getRefreshRate()));
+        return b.toString();
+    }
+
+    private static String codec(String mime) {
+        if (mime == null) return "?";
+        switch (mime) {
+            case MimeTypes.VIDEO_H264: return "H.264";
+            case MimeTypes.VIDEO_H265: return "H.265";
+            case MimeTypes.AUDIO_AC3: return "Dolby";
+            case MimeTypes.AUDIO_E_AC3: return "Dolby+";
+            default: return mime.substring(mime.indexOf('/') + 1);
+        }
     }
 
     @SuppressWarnings("deprecation")
     private DefaultRenderersFactory renderers() {
-        return new DefaultRenderersFactory(this) {
+        DefaultRenderersFactory factory = new DefaultRenderersFactory(this) {
             @Override protected AudioSink buildAudioSink(Context context, boolean floatOutput, boolean trackParams) {
                 DefaultAudioSink.Builder b = decodeDolby
                         ? new DefaultAudioSink.Builder().setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
@@ -176,6 +371,10 @@ public class PlayerActivity extends Activity implements Player.Listener {
                 return b.setAudioProcessors(new AudioProcessor[] {new BoostProcessor(booster)}).build();
             }
         };
+        // Décodage sur un fil séparé : moins d'images perdues sur les appareils modestes.
+        factory.forceEnableMediaCodecAsynchronousQueueing();
+        factory.setEnableDecoderFallback(true);
+        return factory;
     }
 
     private static boolean canDecodeDolby() {
@@ -211,6 +410,7 @@ public class PlayerActivity extends Activity implements Player.Listener {
             createPlayer();
             player.setTrackSelectionParameters(tracks);
             player.setPlaybackSpeed(live() ? 1f : speed);
+            watchFrames();
             start();
             player.setPlayWhenReady(playing);
         });
@@ -239,6 +439,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
     @Override protected void onStop() {
         if (openDialog != null) openDialog.dismiss();
         if (controls != null) hideControls();
+        ((DisplayManager) getSystemService(DISPLAY_SERVICE)).unregisterDisplayListener(displayListener);
+        waitingScreen = false;
         handler.removeCallbacksAndMessages(null);
         if (player != null) {
             savePosition();
@@ -272,6 +474,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
         subtitles.setCues(new ArrayList<>());
         player.setTrackSelectionParameters(trackDefaults());
         player.setPlaybackSpeed(live() ? 1f : speed);
+        if (live()) setScreenMode(0);
+        watchFrames();
         start();
         showInfo(null);
         if (controls.getVisibility() == View.VISIBLE) showControls(null);
@@ -328,6 +532,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
 
     @Override public void onPlaybackStateChanged(int state) {
         buffering.setVisibility(state == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
+        if (state == Player.STATE_BUFFERING && announced && player.getPlayWhenReady()
+                && System.currentTimeMillis() - lastSeek > 5000) stalls++;
         if (state == Player.STATE_READY) {
             retries = 0;
             if (!announced) showInfo(null);
@@ -413,6 +619,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
         aspectButton = findViewById(R.id.aspect);
         speedButton = findViewById(R.id.speed);
         volumeButton = findViewById(R.id.volume);
+        stats = findViewById(R.id.stats);
+        findViewById(R.id.infos).setOnClickListener(v -> showInfos());
         volumeButton.setOnClickListener(v -> chooseVolume());
 
         root.setOnClickListener(v -> {
@@ -807,6 +1015,7 @@ public class PlayerActivity extends Activity implements Player.Listener {
         else {
             pendingSeek = -1;
             handler.removeCallbacks(commitSeek);
+            lastSeek = System.currentTimeMillis();
             player.seekTo(0);
             updateControls();
         }
@@ -820,6 +1029,10 @@ public class PlayerActivity extends Activity implements Player.Listener {
     }
 
     private void setPlaying(boolean playing) {
+        if (waitingScreen) {                  // l'utilisateur a repris la main pendant le changement d'écran
+            waitingScreen = false;
+            handler.removeCallbacks(screenReady);
+        }
         if (playing == player.getPlayWhenReady()) return;
         if (!playing) {
             pausedAt = System.currentTimeMillis();
@@ -859,7 +1072,10 @@ public class PlayerActivity extends Activity implements Player.Listener {
 
     private void commitSeek() {
         handler.removeCallbacks(commitSeek);
-        if (player != null && pendingSeek >= 0) player.seekTo(pendingSeek);
+        if (player != null && pendingSeek >= 0) {
+            lastSeek = System.currentTimeMillis();
+            player.seekTo(pendingSeek);
+        }
         pendingSeek = -1;
     }
 }
