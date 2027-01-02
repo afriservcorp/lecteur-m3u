@@ -25,3 +25,4 @@ puis saisissez l'adresse de l'APK dans Downloader.
 - Ne mettez jamais votre adresse M3U dans le dépôt : elle contient souvent vos identifiants.
 - Reprise : la position est enregistrée toutes les 10 secondes. « Reprendre » sur l'accueil et catégorie « En cours » dans Films et Séries.
 - Volume : amplification de 125 à 300 % avec limiteur, mémorisée.
+- Infos : diagnostic des saccades (réseau, appareil, écran) et adaptation de l'écran à la cadence du film.
