@@ -71,13 +71,13 @@ final class Smooth {
         if (stalls >= 2)
             return "RÉSEAU : la vidéo n'arrive pas assez vite (" + stalls + " coupures). Wi-Fi ou serveur du fournisseur.";
         if (lostPerMinute > 20)
-            return tooHeavy || software ? "VIDÉO TROP LOURDE pour cette Fire TV : choisissez une version plus légère du film."
+            return tooHeavy || software ? "VIDÉO TROP LOURDE pour cette Fire TV : choisissez une version plus légère (HD plutôt que 4K)."
                     : "APPAREIL : trop d'images perdues. Redémarrez la Fire TV et fermez les autres apps.";
         if (stalls == 1) return "Une coupure réseau. À surveiller.";
         if (fps > 0 && !matches(hz, fps))
-            return "ÉCRAN : film à " + number(fps) + " images/s sur un écran à " + number(hz)
+            return "ÉCRAN : vidéo à " + number(fps) + " images/s sur un écran à " + number(hz)
                     + " Hz. Activez la fréquence d'images d'origine dans les réglages d'affichage de la Fire TV.";
-        if (fps <= 0 || seconds < 20) return "Mesure en cours, laissez le film tourner...";
+        if (fps <= 0 || seconds < 20) return "Mesure en cours, laissez la vidéo tourner...";
         return "Aucun problème mesuré.";
     }
 

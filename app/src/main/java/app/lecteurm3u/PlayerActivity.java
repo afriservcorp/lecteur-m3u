@@ -212,12 +212,13 @@ public class PlayerActivity extends Activity implements Player.Listener {
 
     /**
      * Réserve remplie par vagues (30 à 60 s) : avec le réglage d'origine, le serveur est lu au compte-gouttes
-     * et certains finissent par ralentir la connexion. Taille limitée, la Fire TV ayant peu de mémoire.
+     * et certains finissent par ralentir la connexion. Après une coupure, on attend 8 s d'avance pour ne pas
+     * enchaîner les micro-arrêts. Taille limitée, la Fire TV ayant peu de mémoire.
      */
     private static DefaultLoadControl loadControl() {
         long bytes = Math.max(32L << 20, Math.min(100L << 20, Runtime.getRuntime().maxMemory() / 3));
         return new DefaultLoadControl.Builder()
-                .setBufferDurationsMs(30000, 60000, 2500, 5000)
+                .setBufferDurationsMs(30000, 60000, 2500, 8000)
                 .setTargetBufferBytes((int) bytes)
                 .build();
     }
@@ -248,9 +249,9 @@ public class PlayerActivity extends Activity implements Player.Listener {
 
     private boolean matchEnabled() { return settings.getBoolean("matchScreen", true); }
 
-    /** Un film à 24 images/s saccade sur un écran à 60 Hz : on demande à la télé une fréquence adaptée. */
+    /** Un film à 24 images/s ou une chaîne à 25 ou 50 saccade sur un écran à 60 Hz : on demande à la télé une fréquence adaptée. */
     private void matchScreen() {
-        if (Build.VERSION.SDK_INT < 23 || live() || !matchEnabled() || modeTried || fps <= 0) return;
+        if (Build.VERSION.SDK_INT < 23 || !matchEnabled() || modeTried || fps <= 0) return;
         modeTried = true;
         Display display = getWindowManager().getDefaultDisplay();
         Display.Mode now = display.getMode();
@@ -289,7 +290,7 @@ public class PlayerActivity extends Activity implements Player.Listener {
         boolean on = stats.getVisibility() == View.VISIBLE;
         List<String> labels = new ArrayList<>();
         labels.add(on ? "Masquer le diagnostic" : "Afficher le diagnostic");
-        labels.add("Adapter l'écran à la cadence du film : " + (matchEnabled() ? "oui" : "non"));
+        labels.add("Adapter l'écran à la cadence de la vidéo : " + (matchEnabled() ? "oui" : "non"));
         choose("Fluidité de lecture", labels, -1, i -> {
             if (i == 0) {
                 settings.edit().putBoolean("stats", !on).apply();
@@ -337,8 +338,8 @@ public class PlayerActivity extends Activity implements Player.Listener {
                 + "\nAudio : " + (a == null ? "?" : codec(a.sampleMimeType) + " " + a.channelCount + " canaux")
                 + (rawAudio ? " (direct)" : "") + "  ·  Ruptures : " + underruns
                 + "\n\n" + Smooth.verdict(stalls, seconds < 10 ? 0 : lost * 60 / seconds, heavy, software,
-                        live() ? 0 : fps, hz, live() ? 0 : seconds);
-        stats.setText(text);
+                        fps, hz, seconds);
+        set(stats, text);
     }
 
     private String rates() {
@@ -474,7 +475,6 @@ public class PlayerActivity extends Activity implements Player.Listener {
         subtitles.setCues(new ArrayList<>());
         player.setTrackSelectionParameters(trackDefaults());
         player.setPlaybackSpeed(live() ? 1f : speed);
-        if (live()) setScreenMode(0);
         watchFrames();
         start();
         showInfo(null);
@@ -699,32 +699,37 @@ public class PlayerActivity extends Activity implements Player.Listener {
             handler.postDelayed(hideControls, HIDE_MS);
     }
 
+    /** Ne redessine que ce qui a changé. */
+    private static void set(TextView view, CharSequence text) {
+        if (!text.toString().contentEquals(view.getText())) view.setText(text);
+    }
+
     private void updateControls() {
         if (player == null) return;
         Channel c = current();
-        title.setText((live() ? (MainActivity.playingIndex + 1) + "   " : "") + c.name);
+        set(title, (live() ? (MainActivity.playingIndex + 1) + "   " : "") + c.name);
         StringBuilder d = new StringBuilder(live() ? "En direct  ·  " + c.group : c.group);
         int lines = player.getVideoSize().height;
         if (lines > 0) d.append("  ·  ").append(lines).append("p");
         long total = player.getDuration();
         if (!live() && total != C.TIME_UNSET && total > 0) {
             long at = pendingSeek >= 0 ? pendingSeek : player.getCurrentPosition();
-            position.setText(time(at));
-            duration.setText("-" + time(Math.max(0, total - at)));
+            set(position, time(at));
+            set(duration, "-" + time(Math.max(0, total - at)));
             seekBar.setProgress((int) (at * 1000 / total));
             seekBar.setSecondaryProgress((int) (player.getBufferedPosition() * 1000 / total));
             long end = System.currentTimeMillis() + (long) ((total - at) / speed);
             d.append("  ·  Durée ").append(time(total)).append("  ·  Fin à ").append(new SimpleDateFormat("HH:mm", Locale.FRANCE).format(new Date(end)));
         }
-        detail.setText(d);
+        set(detail, d);
         playButton.setImageResource(player.getPlayWhenReady() ? R.drawable.ic_pause : R.drawable.ic_play);
         String subs = selectedLabel(C.TRACK_TYPE_TEXT), audio = selectedLabel(C.TRACK_TYPE_AUDIO);
-        subsButton.setText("Sous-titres : " + (subs == null ? "non" : "oui"));
-        audioButton.setText("Audio" + (audio == null ? "" : " : " + audio));
-        subsOptions.setText("Langue et taille");
-        aspectButton.setText("Image : " + ASPECTS[settings.getInt("aspect", 0)]);
-        volumeButton.setText("Volume : " + settings.getInt("boost", 100) + " %");
-        speedButton.setText("Vitesse : " + speedLabel(speed));
+        set(subsButton, "Sous-titres : " + (subs == null ? "non" : "oui"));
+        set(audioButton, "Audio" + (audio == null ? "" : " : " + audio));
+        set(subsOptions, "Langue et taille");
+        set(aspectButton, "Image : " + ASPECTS[settings.getInt("aspect", 0)]);
+        set(volumeButton, "Volume : " + settings.getInt("boost", 100) + " %");
+        set(speedButton, "Vitesse : " + speedLabel(speed));
     }
 
     private static String speedLabel(float s) {
